@@ -38,8 +38,12 @@ public class VideoReaderExample {
             List<BufferedImage> frames = reader.readAllFramesByFPS(maxFrames);
             
             // 方式2: 自定义宽高输出 (例如 320x240)
-            System.out.println("\n开始 Resize (CenterCrop " + targetWidth + "x" + targetHeight + ")...");
-            List<BufferedImage> resizedFrames = VideoReader.resizeCenterCrop(frames, targetWidth, targetHeight);
+            List<BufferedImage> resizedFrames = frames;
+            if (!frames.isEmpty()
+                    && (frames.get(0).getWidth() != targetWidth || frames.get(0).getHeight() != targetHeight)) {
+                System.out.println("\n开始 Resize (CenterCrop " + targetWidth + "x" + targetHeight + ")...");
+                resizedFrames = VideoReader.resizeCenterCrop(frames, targetWidth, targetHeight);
+            }
             
             Tensor x = new Tensor(1, 3 * (int) maxFrames, targetHeight, targetWidth, true);
             
@@ -94,9 +98,12 @@ public class VideoReaderExample {
 
             List<BufferedImage> frames = reader.readAllFramesByFPS(maxFrames);
             
-            // 方式2: 自定义宽高输出 (例如 320x240)
-//            System.out.println("\n开始 Resize (CenterCrop " + targetWidth + "x" + targetHeight + ")...");
-            List<BufferedImage> resizedFrames = VideoReader.resizeCenterCrop(frames, targetWidth, targetHeight);
+            // 当前视频尺寸与目标尺寸一致时直接复用原始帧，避免逐帧 resize/deepCopy。
+            List<BufferedImage> resizedFrames = frames;
+            if (!frames.isEmpty()
+                    && (frames.get(0).getWidth() != targetWidth || frames.get(0).getHeight() != targetHeight)) {
+                resizedFrames = VideoReader.resizeCenterCrop(frames, targetWidth, targetHeight);
+            }
             
             List<float[]> frameRGB = new ArrayList<float[]>();
             

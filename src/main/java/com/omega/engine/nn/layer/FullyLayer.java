@@ -131,17 +131,16 @@ public class FullyLayer extends Layer {
     public void initBack() {
         // TODO Auto-generated method stub
         if (PROPAGATE_DOWN && (this.diff == null || this.number != this.diff.number)) {
-            this.diff = new Tensor(number, channel, height, width, true, true); 
+            this.diff = Tensor.createGPUTensor(this.diff,
+                    number, channel, height, width, true);
         }
         if (this.diffW == null) {
             this.diffW = new Tensor(1, 1, oWidth, width, true, true);
             if (hasBias) {
                 this.diffB = new Tensor(1, 1, 1, oWidth, true);
-                int bs = output.number * output.channel * output.height;
-                this.oneVec = new Tensor(bs, 1, 1, 1, true);
-                this.oneVec.fill(1.0f, this.network.tensorOP.op);
             }
         }
+        initBiasReductionBuffer();
     }
 
     public void initPatamDiff() {
@@ -149,10 +148,20 @@ public class FullyLayer extends Layer {
             this.diffW = new Tensor(1, 1, oWidth, width, true, true);
             if (hasBias) {
                 this.diffB = new Tensor(1, 1, 1, oWidth, true);
-                int bs = output.number * output.channel * output.height;
-                this.oneVec = new Tensor(bs, 1, 1, 1, true);
-                this.oneVec.fill(1.0f, this.network.tensorOP.op);
             }
+        }
+        initBiasReductionBuffer();
+    }
+
+    /** Keep the bias-reduction vector aligned with the current row count. */
+    private void initBiasReductionBuffer() {
+        if (!hasBias || output == null) {
+            return;
+        }
+        int bs = output.number * output.channel * output.height;
+        if (oneVec == null || oneVec.dataLength != bs) {
+            oneVec = Tensor.createGPUTensor(oneVec, bs, 1, 1, 1, true);
+            oneVec.fill(1.0f, this.network.tensorOP.op);
         }
     }
 

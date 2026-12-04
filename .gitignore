@@ -1,0 +1,27 @@
+# Maven and generated build outputs
+target/
+build/
+dependency-reduced-pom.xml
+
+# IDE metadata
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+
+# Local Codex diagnostics and temporary files
+.codex_tmp/
+tmp/
+reports/
+src.zip
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Common local files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

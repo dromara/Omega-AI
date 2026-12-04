@@ -146,6 +146,47 @@ public class LTXVideo_VAE extends Network {
         return z;
     }
 
+    /**
+     * Deterministic posterior mode used when pre-encoding diffusion training
+     * data. This intentionally leaves encode()'s stochastic sampling behavior
+     * unchanged.
+     */
+    public Tensor encodeMode(Tensor input) {
+        this.setInputData(input);
+        inputLayer.forward();
+        encoder.forward(input);
+        mode(encoder.getOutput(), null);
+        return z;
+    }
+
+    public Tensor encodeMode(Tensor input, Tensor output) {
+        this.setInputData(input);
+        inputLayer.forward();
+        encoder.forward(input);
+        mode(encoder.getOutput(), output);
+        return z;
+    }
+
+    private void mode(Tensor encoderOutput, Tensor output) {
+        int latentHeight = encoder.oDepth * encoderOutput.height;
+        if (output == null) {
+            z = Tensor.createGPUTensor(z, encoderOutput.number, latendDim,
+                    latentHeight, encoderOutput.width, true);
+        } else {
+            int expected = encoderOutput.number * latendDim
+                    * latentHeight * encoderOutput.width;
+            if (output.dataLength != expected) {
+                throw new IllegalArgumentException(
+                        "LTX posterior-mode output has an invalid shape.");
+            }
+            z = output;
+        }
+        encoderOutput.view(encoderOutput.number, latendDim * 2,
+                latentHeight, encoderOutput.width);
+        tensorOP.getByChannel(encoderOutput, z, 0, latendDim);
+        encoderOutput.viewOrg();
+    }
+
     public Tensor decode(Tensor latent) {
         this.setInputData(latent);
         decoder.forward(latent);

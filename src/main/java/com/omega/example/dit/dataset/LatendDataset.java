@@ -3,6 +3,7 @@ package com.omega.example.dit.dataset;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import com.omega.common.utils.MathUtils;
 import com.omega.engine.ad.op.TensorOP;
@@ -74,7 +75,7 @@ public class LatendDataset extends BaseTokenizer {
         this.max_len = channel * height * width;
         this.batchSize = batchSize;
         loadBinCount();
-        this.count_it = this.number / batchSize;
+        this.count_it = (this.number + batchSize - 1) / batchSize;
         System.out.println("dataCount:" + this.number);
         System.out.println("count_it:" + this.count_it);
     }
@@ -95,7 +96,7 @@ public class LatendDataset extends BaseTokenizer {
         this.max_len = channel * height * width;
         this.batchSize = batchSize;
         loadBinCount();
-        this.count_it = this.number / batchSize;
+        this.count_it = (this.number + batchSize - 1) / batchSize;
         System.out.println("dataCount:" + this.number);
         System.out.println("count_it:" + this.count_it);
     }
@@ -108,19 +109,38 @@ public class LatendDataset extends BaseTokenizer {
         try {
         	System.err.println(dataPath);
             file = new RandomAccessFile(dataPath, "r");
-            number = (int) (file.length() / max_len / byteUnit);
+            long recordBytes = (long) max_len * byteUnit;
+            if (recordBytes <= 0L || file.length() % recordBytes != 0L) {
+                throw new IOException("Latent binary has a partial record: "
+                        + dataPath + ", bytes=" + file.length()
+                        + ", recordBytes=" + recordBytes);
+            }
+            number = (int) (file.length() / recordBytes);
             cache = new float[max_len];
             if(clipDataPath != null) {
             	clipFile = new RandomAccessFile(clipDataPath, "r");
+                long expectedBytes = (long) number * clipMaxTime
+                        * clipEmbd * byteUnit;
+                if (clipFile.length() < expectedBytes) {
+                    throw new IOException("Condition binary is shorter than latent data: "
+                            + clipDataPath + ", expected=" + expectedBytes
+                            + ", actual=" + clipFile.length());
+                }
             	clip_cache = new float[clipMaxTime * clipEmbd];
             }
             if(maskDataPath != null) {
             	maskFile = new RandomAccessFile(maskDataPath, "r");
+                long expectedBytes = (long) number * clipMaxTime * byteUnit;
+                if (maskFile.length() < expectedBytes) {
+                    throw new IOException("Mask binary is shorter than latent data: "
+                            + maskDataPath + ", expected=" + expectedBytes
+                            + ", actual=" + maskFile.length());
+                }
             	mask_cache = new float[clipMaxTime];
             }
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to initialize latent dataset: " + dataPath, e);
         }
         return number;
     }
@@ -137,8 +157,8 @@ public class LatendDataset extends BaseTokenizer {
             }
             System.out.println("dataset is ready.");
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to reset latent dataset readers.", e);
         }
     }
 
@@ -150,25 +170,32 @@ public class LatendDataset extends BaseTokenizer {
 //                    ModelUtils.readFloat(file, cache);
 //                    ModelUtils.readFloat(clipFile, clip_cache);
                 	 ModelUtils.readFloatArray(file, cache);
-                     ModelUtils.readFloatArray(clipFile, clip_cache);
+                     if (clipFile != null) {
+                         ModelUtils.readFloatArray(clipFile, clip_cache);
+                     }
                 }
                 file.seek(file.getFilePointer());
-                clipFile.seek(clipFile.getFilePointer());
+                if (clipFile != null) {
+                    clipFile.seek(clipFile.getFilePointer());
+                }
                 index++;
             } else {
                 initBinReader();
                 return loadData();
             }
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to read sequential latent record " + index, e);
         }
         return cache;
     }
     
     public float[] loadData(long idx) {
         try {
-
+	        if (idx < 0 || idx >= number) {
+	            throw new IndexOutOfBoundsException(
+	                    "dataset index[" + idx + "] is outside [0," + number + ").");
+	        }
         	long fi = idx * max_len * byteUnit;
         	long cfi = idx * clipMaxTime * clipEmbd * byteUnit;
         	long mfi = idx * clipMaxTime * byteUnit;
@@ -190,13 +217,11 @@ public class LatendDataset extends BaseTokenizer {
                     	 ModelUtils.readFloatArray(maskFile, mask_cache);
                     }
                 }
-        	}else {
-        		System.err.println("dataset index["+idx+"] is out.");
-        	}
+	        }
 
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to read latent record " + idx, e);
         }
         return cache;
     }
@@ -219,8 +244,8 @@ public class LatendDataset extends BaseTokenizer {
                 cf = loadAsyncData(input, label);
             }
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to advance sequential latent/condition prefetch.", e);
         }
     }
     
@@ -261,8 +286,8 @@ public class LatendDataset extends BaseTokenizer {
             }
 //            System.out.println("load cost:"+(System.nanoTime() - start)/1e6+"ms.");
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to advance latent/condition prefetch.", e);
         }
     }
     
@@ -299,8 +324,8 @@ public class LatendDataset extends BaseTokenizer {
             }
 //            System.out.println("load cost:"+(System.nanoTime() - start)/1e6+"ms.");
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to advance latent/condition prefetch.", e);
         }
     }
     
@@ -337,8 +362,8 @@ public class LatendDataset extends BaseTokenizer {
             }
 //            System.out.println("load cost:"+(System.nanoTime() - start)/1e6+"ms.");
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to advance latent prefetch.", e);
         }
     }
     
@@ -375,8 +400,8 @@ public class LatendDataset extends BaseTokenizer {
             }
 //            System.out.println("load cost:"+(System.nanoTime() - start)/1e6+"ms.");
         } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to advance latent/condition/mask prefetch.", e);
         }
     }
     
@@ -427,8 +452,7 @@ public class LatendDataset extends BaseTokenizer {
                     }
                 }
             } catch (Exception e) {
-                // TODO: handle exception
-                e.printStackTrace();
+                throw new CompletionException(e);
             }
             return true;
         });
@@ -448,8 +472,7 @@ public class LatendDataset extends BaseTokenizer {
                 }
 //                System.out.println("load cost:"+(System.nanoTime() - start)/1e6+"ms.");
             } catch (Exception e) {
-                // TODO: handle exception
-                e.printStackTrace();
+                throw new CompletionException(e);
             }
             return true;
         });
@@ -467,8 +490,7 @@ public class LatendDataset extends BaseTokenizer {
                 }
 //                System.out.println("load cost:"+(System.nanoTime() - start)/1e6+"ms.");
             } catch (Exception e) {
-                // TODO: handle exception
-                e.printStackTrace();
+                throw new CompletionException(e);
             }
             return true;
         });
@@ -492,8 +514,7 @@ public class LatendDataset extends BaseTokenizer {
                 }
 //                System.out.println("load cost:"+(System.nanoTime() - start)/1e6+"ms.");
             } catch (Exception e) {
-                // TODO: handle exception
-                e.printStackTrace();
+                throw new CompletionException(e);
             }
             return true;
         });
@@ -515,8 +536,7 @@ public class LatendDataset extends BaseTokenizer {
                     }
                 }
             } catch (Exception e) {
-                // TODO: handle exception
-                e.printStackTrace();
+                throw new CompletionException(e);
             }
             return true;
         });
