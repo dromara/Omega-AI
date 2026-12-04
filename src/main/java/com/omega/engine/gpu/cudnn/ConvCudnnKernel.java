@@ -2,6 +2,7 @@ package com.omega.engine.gpu.cudnn;
 
 import static jcuda.jcudnn.cudnnConvolutionBwdDataAlgo.CUDNN_CONVOLUTION_BWD_DATA_ALGO_COUNT;
 import static jcuda.jcudnn.cudnnConvolutionFwdAlgo.CUDNN_CONVOLUTION_FWD_ALGO_COUNT;
+import static jcuda.jcudnn.cudnnConvolutionFwdAlgo.CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
 import static jcuda.jcudnn.cudnnConvolutionMode.CUDNN_CROSS_CORRELATION;
 import static jcuda.jcudnn.cudnnDataType.CUDNN_DATA_FLOAT;
 import static jcuda.jcudnn.cudnnTensorFormat.CUDNN_TENSOR_NCHW;
@@ -9,6 +10,7 @@ import static jcuda.jcudnn.cudnnTensorFormat.CUDNN_TENSOR_NCHW;
 import com.omega.engine.gpu.CUDAManager;
 import com.omega.engine.nn.layer.gpu.ConvBaseKernel;
 import com.omega.engine.nn.network.Network;
+import com.omega.engine.nn.network.RunModel;
 import com.omega.engine.tensor.Tensor;
 
 import jcuda.Pointer;
@@ -39,6 +41,7 @@ public class ConvCudnnKernel extends ConvBaseKernel {
     private int fw_algo;
     private int bkf_algo;
     private int bkd_algo;
+    private Boolean inferenceConfigured;
     private Pointer alpha_P = Pointer.to(new float[]{1});
     private Pointer beta_P = Pointer.to(new float[]{0});
     private Network network;
@@ -113,8 +116,11 @@ public class ConvCudnnKernel extends ConvBaseKernel {
     }
 
     public void init(int number) {
-        if (this.N != number) {
+        boolean inference = network.RUN_MODEL != RunModel.TRAIN;
+        if (this.N != number || inferenceConfigured == null
+                || inferenceConfigured.booleanValue() != inference) {
             this.N = number;
+            this.inferenceConfigured = inference;
             int convDims = 2;
             int[] padA = {padding, padding};
             int[] weight = {ko, C/groups, kh, kw};
@@ -134,10 +140,15 @@ public class ConvCudnnKernel extends ConvBaseKernel {
             this.oh = tensorOuputDimA[2];
             this.ow = tensorOuputDimA[3];
             JCudnn.cudnnSetTensor4dDescriptor(yDesc, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, this.on, this.oc, this.oh, this.ow);
-            this.fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
-            this.bkf_algo = getBKFGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
-            this.bkd_algo = getBKDGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
-            getWorkSpace();
+            if (inference) {
+                this.fw_algo = CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
+                getForwardWorkSpace();
+            } else {
+                this.fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
+                this.bkf_algo = getBKFGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
+                this.bkd_algo = getBKDGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
+                getWorkSpace();
+            }
         }
     }
     
@@ -188,6 +199,9 @@ public class ConvCudnnKernel extends ConvBaseKernel {
         //                results[algoIndex].algo, results[algoIndex].time,
         //                (long)results[algoIndex].memory, "["+result+"]");
         //        }
+        if (returnedAlgoCount <= 0 || results[0] == null) {
+            throw new IllegalStateException("cuDNN did not return a backward-data convolution algorithm.");
+        }
         return results[0].algo;
     }
 
@@ -205,6 +219,9 @@ public class ConvCudnnKernel extends ConvBaseKernel {
 //                        results[algoIndex].algo, results[algoIndex].time,
 //                        (long)results[algoIndex].memory, "["+result+"]");
 //                }
+        if (returnedAlgoCount <= 0 || results[0] == null) {
+            throw new IllegalStateException("cuDNN did not return a backward-filter convolution algorithm.");
+        }
         return results[0].algo;
     }
 
@@ -225,6 +242,9 @@ public class ConvCudnnKernel extends ConvBaseKernel {
 //                                 results[algoIndex].algo, results[algoIndex].time,
 //                                 (long)results[algoIndex].memory, "["+result+"]");
 //                         }
+            if (returnedAlgoCount <= 0 || results[0] == null) {
+                return CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
+            }
             return results[0].algo;
         } else {
             return convAlgorithm;
@@ -254,6 +274,21 @@ public class ConvCudnnKernel extends ConvBaseKernel {
         }
         if (most > this.network.workspaceSize) {
             this.network.workspaceSize = most;
+            JCuda.cudaFree(this.network.workspace);
+            JCuda.cudaMalloc(this.network.workspace, this.network.workspaceSize);
+        }
+    }
+
+    private void getForwardWorkSpace() {
+        if (this.network.workspace == null) {
+            this.network.workspace = new Pointer();
+        }
+        long[] size = {0L};
+        handle(JCudnn.cudnnGetConvolutionForwardWorkspaceSize(
+                CudnnHandleManager.getHandle(), xDesc, kernelDesc, convDesc, yDesc,
+                fw_algo, size));
+        if (size[0] > this.network.workspaceSize) {
+            this.network.workspaceSize = size[0];
             JCuda.cudaFree(this.network.workspace);
             JCuda.cudaMalloc(this.network.workspace, this.network.workspaceSize);
         }

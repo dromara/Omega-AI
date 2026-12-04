@@ -2,6 +2,7 @@ package com.omega.engine.gpu.cudnn;
 
 import static jcuda.jcudnn.cudnnConvolutionBwdDataAlgo.CUDNN_CONVOLUTION_BWD_DATA_ALGO_COUNT;
 import static jcuda.jcudnn.cudnnConvolutionFwdAlgo.CUDNN_CONVOLUTION_FWD_ALGO_COUNT;
+import static jcuda.jcudnn.cudnnConvolutionFwdAlgo.CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
 import static jcuda.jcudnn.cudnnConvolutionMode.CUDNN_CROSS_CORRELATION;
 import static jcuda.jcudnn.cudnnDataType.CUDNN_DATA_FLOAT;
 import static jcuda.jcudnn.cudnnTensorFormat.CUDNN_TENSOR_NCHW;
@@ -36,6 +37,7 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
     private int fw_algo;
     private int bkf_algo;
     private int bkd_algo;
+    private final boolean inferenceOnly;
     private Pointer alpha_P = Pointer.to(new float[]{1});
     private Pointer beta_P = Pointer.to(new float[]{0});
     private Network network;
@@ -45,6 +47,12 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
     private cudnnConvolutionDescriptor convDesc;
 
     public Conv3DCudnnKernel(Network network, int C, int F, int H, int W, int ko, int kf, int kh, int kw, int s, int p, CUDAManager cudaManager) {
+        this(network, C, F, H, W, ko, kf, kh, kw, s, p, cudaManager, false);
+    }
+
+    public Conv3DCudnnKernel(Network network, int C, int F, int H, int W, int ko,
+            int kf, int kh, int kw, int s, int p, CUDAManager cudaManager,
+            boolean inferenceOnly) {
         super(cudaManager);
         this.network = network;
         this.C = C;
@@ -57,6 +65,7 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
         this.kw = kw;
         this.stride = s;
         this.padding = p;
+        this.inferenceOnly = inferenceOnly;
         xDesc = new cudnnTensorDescriptor();
         kernelDesc = new cudnnFilterDescriptor();
         yDesc = new cudnnTensorDescriptor();
@@ -114,10 +123,7 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
             int[] out_strideA = computeStride(tensorOuputDimA);
 //            System.out.println(JsonUtils.toJson(tensorOuputDimA));
             JCudnn.cudnnSetTensorNdDescriptor(yDesc, CUDNN_DATA_FLOAT, 5, tensorOuputDimA, out_strideA);
-            this.fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
-            this.bkf_algo = getBKFGO(xDesc, yDesc, kernelDesc, convDesc);
-            this.bkd_algo = getBKDGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
-            getWorkSpace();
+            configureAlgorithms(convDims);
         }
     }
     
@@ -139,10 +145,7 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
             int[] out_strideA = computeStride(tensorOuputDimA);
 //            System.out.println("strideA:"+JsonUtils.toJson(out_strideA));
             JCudnn.cudnnSetTensorNdDescriptor(yDesc, CUDNN_DATA_FLOAT, 5, tensorOuputDimA, out_strideA);
-            this.fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
-            this.bkf_algo = getBKFGO(xDesc, yDesc, kernelDesc, convDesc);
-            this.bkd_algo = getBKDGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
-            getWorkSpace();
+            configureAlgorithms(convDims);
         }
     }
     
@@ -167,11 +170,20 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
             int[] out_strideA = computeStride(tensorOuputDimA);
 //            System.out.println("strideA:"+JsonUtils.toJson(out_strideA));
             JCudnn.cudnnSetTensorNdDescriptor(yDesc, CUDNN_DATA_FLOAT, 5, tensorOuputDimA, out_strideA);
-            this.fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
-            this.bkf_algo = getBKFGO(xDesc, yDesc, kernelDesc, convDesc);
-            this.bkd_algo = getBKDGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
-            getWorkSpace();
+            configureAlgorithms(convDims);
         }
+    }
+
+    private void configureAlgorithms(int convDims) {
+        if (inferenceOnly) {
+            fw_algo = CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
+            getForwardWorkSpace();
+            return;
+        }
+        fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
+        bkf_algo = getBKFGO(xDesc, yDesc, kernelDesc, convDesc);
+        bkd_algo = getBKDGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
+        getWorkSpace();
     }
     
     public void conv(Tensor input, Tensor kernel, Tensor output) {
@@ -250,6 +262,9 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
 //                                 (long)results[algoIndex].memory, "["+result+"]");
 //                         }
 //            System.err.println("-------");
+            if (returnedAlgoCount <= 0 || results[0] == null) {
+                return CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
+            }
             return results[0].algo;
         } else {
             return convAlgorithm;
@@ -281,6 +296,19 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
             this.network.workspaceSize = most;
             JCuda.cudaFree(this.network.workspace);
             JCuda.cudaMalloc(this.network.workspace, this.network.workspaceSize);
+        }
+    }
+
+    private void getForwardWorkSpace() {
+        if (network.workspace == null) network.workspace = new Pointer();
+        long[] size = {0L};
+        handle(JCudnn.cudnnGetConvolutionForwardWorkspaceSize(
+                CudnnHandleManager.getHandle(), xDesc, kernelDesc, convDesc, yDesc,
+                fw_algo, size));
+        if (size[0] > network.workspaceSize) {
+            network.workspaceSize = size[0];
+            JCuda.cudaFree(network.workspace);
+            JCuda.cudaMalloc(network.workspace, network.workspaceSize);
         }
     }
 

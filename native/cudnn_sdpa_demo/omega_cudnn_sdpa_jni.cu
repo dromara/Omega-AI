@@ -257,6 +257,132 @@ std::shared_ptr<fe::graph::Graph> create_backward_graph(
     return graph;
 }
 
+std::shared_ptr<fe::graph::Graph> create_cross_forward_graph(
+    int64_t batch,
+    int64_t heads,
+    int64_t query_sequence,
+    int64_t key_value_sequence,
+    int64_t head_dim,
+    float scale) {
+    auto graph = std::make_shared<fe::graph::Graph>();
+    graph->set_io_data_type(fe::DataType_t::BFLOAT16)
+        .set_intermediate_data_type(fe::DataType_t::FLOAT)
+        .set_compute_data_type(fe::DataType_t::FLOAT);
+
+    auto query_dims = std::vector<int64_t> {batch, heads, query_sequence, head_dim};
+    auto query_stride = std::vector<int64_t> {
+        heads * query_sequence * head_dim,
+        query_sequence * head_dim,
+        head_dim,
+        1
+    };
+    auto key_value_dims = std::vector<int64_t> {
+        batch, heads, key_value_sequence, head_dim
+    };
+    auto key_value_stride = std::vector<int64_t> {
+        heads * key_value_sequence * head_dim,
+        key_value_sequence * head_dim,
+        head_dim,
+        1
+    };
+
+    auto q = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("Q").set_uid(Q_UID)
+        .set_dim(query_dims).set_stride(query_stride));
+    auto k = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("K").set_uid(K_UID)
+        .set_dim(key_value_dims).set_stride(key_value_stride));
+    auto v = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("V").set_uid(V_UID)
+        .set_dim(key_value_dims).set_stride(key_value_stride));
+
+    auto options = fe::graph::SDPA_attributes()
+        .set_name("omega_minisora_cross_sdpa_forward")
+        .set_is_inference(false)
+        .set_attn_scale(scale);
+
+    auto result = graph->sdpa(q, k, v, options);
+    auto output = std::get<0>(result);
+    auto stats = std::get<1>(result);
+    output->set_output(true).set_uid(O_UID)
+        .set_dim(query_dims).set_stride(query_stride);
+    stats->set_output(true).set_uid(STATS_UID)
+        .set_data_type(fe::DataType_t::FLOAT);
+    return graph;
+}
+
+std::shared_ptr<fe::graph::Graph> create_cross_backward_graph(
+    int64_t batch,
+    int64_t heads,
+    int64_t query_sequence,
+    int64_t key_value_sequence,
+    int64_t head_dim,
+    float scale,
+    bool deterministic) {
+    auto graph = std::make_shared<fe::graph::Graph>();
+    graph->set_io_data_type(fe::DataType_t::BFLOAT16)
+        .set_intermediate_data_type(fe::DataType_t::FLOAT)
+        .set_compute_data_type(fe::DataType_t::FLOAT);
+
+    auto query_dims = std::vector<int64_t> {batch, heads, query_sequence, head_dim};
+    auto query_stride = std::vector<int64_t> {
+        heads * query_sequence * head_dim,
+        query_sequence * head_dim,
+        head_dim,
+        1
+    };
+    auto key_value_dims = std::vector<int64_t> {
+        batch, heads, key_value_sequence, head_dim
+    };
+    auto key_value_stride = std::vector<int64_t> {
+        heads * key_value_sequence * head_dim,
+        key_value_sequence * head_dim,
+        head_dim,
+        1
+    };
+    auto stats_dims = std::vector<int64_t> {batch, heads, query_sequence, 1};
+    auto stats_stride = std::vector<int64_t> {
+        heads * query_sequence, query_sequence, 1, 1
+    };
+
+    auto q = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("Q").set_uid(Q_UID)
+        .set_dim(query_dims).set_stride(query_stride));
+    auto k = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("K").set_uid(K_UID)
+        .set_dim(key_value_dims).set_stride(key_value_stride));
+    auto v = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("V").set_uid(V_UID)
+        .set_dim(key_value_dims).set_stride(key_value_stride));
+    auto output = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("O").set_uid(O_UID)
+        .set_dim(query_dims).set_stride(query_stride));
+    auto d_output = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("dO").set_uid(DO_UID)
+        .set_dim(query_dims).set_stride(query_stride));
+    auto stats = graph->tensor(fe::graph::Tensor_attributes()
+        .set_name("Stats").set_uid(STATS_UID)
+        .set_dim(stats_dims).set_stride(stats_stride)
+        .set_data_type(fe::DataType_t::FLOAT));
+
+    auto options = fe::graph::SDPA_backward_attributes()
+        .set_name("omega_minisora_cross_sdpa_backward")
+        .set_attn_scale(scale)
+        .set_deterministic_algorithm(deterministic);
+
+    auto result = graph->sdpa_backward(q, k, v, output, d_output, stats, options);
+    auto d_q = std::get<0>(result);
+    auto d_k = std::get<1>(result);
+    auto d_v = std::get<2>(result);
+    d_q->set_output(true).set_uid(DQ_UID)
+        .set_dim(query_dims).set_stride(query_stride);
+    d_k->set_output(true).set_uid(DK_UID)
+        .set_dim(key_value_dims).set_stride(key_value_stride);
+    d_v->set_output(true).set_uid(DV_UID)
+        .set_dim(key_value_dims).set_stride(key_value_stride);
+    return graph;
+}
+
 struct SharedBackwardScratch {
     std::mutex mutex;
     void* d_output = nullptr;
@@ -459,11 +585,152 @@ struct SdpaPlan {
     }
 };
 
+struct CrossSdpaPlan {
+    int64_t batch;
+    int64_t heads;
+    int64_t query_sequence;
+    int64_t key_value_sequence;
+    int64_t head_dim;
+    int64_t query_elements;
+    int64_t key_value_elements;
+
+    cudnnHandle_t handle = nullptr;
+    cudaStream_t stream = nullptr;
+    std::shared_ptr<fe::graph::Graph> forward_graph;
+    std::shared_ptr<fe::graph::Graph> backward_graph;
+
+    void* q = nullptr;
+    void* k = nullptr;
+    void* v = nullptr;
+    void* output = nullptr;
+    void* stats = nullptr;
+    int64_t workspace_size = 0;
+
+    CrossSdpaPlan(int64_t batch_value,
+                  int64_t heads_value,
+                  int64_t query_sequence_value,
+                  int64_t key_value_sequence_value,
+                  int64_t head_dim_value,
+                  bool deterministic)
+        : batch(batch_value),
+          heads(heads_value),
+          query_sequence(query_sequence_value),
+          key_value_sequence(key_value_sequence_value),
+          head_dim(head_dim_value),
+          query_elements(batch * heads * query_sequence * head_dim),
+          key_value_elements(batch * heads * key_value_sequence * head_dim) {
+        check_cudnn(cudnnCreate(&handle), "cudnnCreate cross");
+        check_cudnn(cudnnSetStream(handle, stream), "cudnnSetStream cross");
+
+        float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+        forward_graph = create_cross_forward_graph(batch, heads,
+            query_sequence, key_value_sequence, head_dim, scale);
+        backward_graph = create_cross_backward_graph(batch, heads,
+            query_sequence, key_value_sequence, head_dim, scale, deterministic);
+
+        check_graph(forward_graph->build(handle, {fe::HeurMode_t::A}),
+            "build Cross-SDPA forward");
+        check_graph(backward_graph->build(handle, {fe::HeurMode_t::A}),
+            "build Cross-SDPA backward");
+
+        int64_t forward_workspace = 0;
+        int64_t backward_workspace = 0;
+        check_graph(forward_graph->get_workspace_size(forward_workspace),
+            "get Cross-SDPA forward workspace");
+        check_graph(backward_graph->get_workspace_size(backward_workspace),
+            "get Cross-SDPA backward workspace");
+        workspace_size = std::max(forward_workspace, backward_workspace);
+
+        size_t query_bytes = static_cast<size_t>(query_elements) * sizeof(__nv_bfloat16);
+        size_t key_value_bytes = static_cast<size_t>(key_value_elements) * sizeof(__nv_bfloat16);
+        size_t stats_bytes = static_cast<size_t>(batch * heads * query_sequence)
+            * sizeof(float);
+        check_cuda(cudaMalloc(&q, query_bytes), "cudaMalloc cross Q");
+        check_cuda(cudaMalloc(&k, key_value_bytes), "cudaMalloc cross K");
+        check_cuda(cudaMalloc(&v, key_value_bytes), "cudaMalloc cross V");
+        check_cuda(cudaMalloc(&output, query_bytes), "cudaMalloc cross O");
+        check_cuda(cudaMalloc(&stats, stats_bytes), "cudaMalloc cross stats");
+    }
+
+    ~CrossSdpaPlan() {
+        cudaFree(stats);
+        cudaFree(output);
+        cudaFree(v);
+        cudaFree(k);
+        cudaFree(q);
+        if (handle != nullptr) cudnnDestroy(handle);
+    }
+
+    void forward(const void* q_fp32, const void* k_fp32,
+                 const void* v_fp32, void* output_fp32) {
+        pack_fp32_to_bf16(q_fp32, q, batch, heads,
+            query_sequence, query_sequence, head_dim, stream);
+        pack_fp32_to_bf16(k_fp32, k, batch, heads,
+            key_value_sequence, key_value_sequence, head_dim, stream);
+        pack_fp32_to_bf16(v_fp32, v, batch, heads,
+            key_value_sequence, key_value_sequence, head_dim, stream);
+
+        std::unordered_map<fe::graph::Tensor_attributes::uid_t, void*> variant_pack = {
+            {Q_UID, q}, {K_UID, k}, {V_UID, v},
+            {O_UID, output}, {STATS_UID, stats}
+        };
+        std::lock_guard<std::mutex> lock(g_backward_scratch.mutex);
+        g_backward_scratch.ensure(0, workspace_size);
+        check_graph(forward_graph->execute(handle, variant_pack,
+            g_backward_scratch.workspace), "execute Cross-SDPA forward");
+        unpack_bf16_to_fp32(output, output_fp32, batch, heads,
+            query_sequence, query_sequence, head_dim, stream);
+    }
+
+    void backward(const void* d_output_fp32, void* d_q_fp32,
+                  void* d_k_fp32, void* d_v_fp32) {
+        size_t query_bytes = static_cast<size_t>(query_elements) * sizeof(__nv_bfloat16);
+        size_t key_value_bytes = static_cast<size_t>(key_value_elements)
+            * sizeof(__nv_bfloat16);
+        size_t scratch_bytes = std::max(query_bytes, key_value_bytes);
+        std::lock_guard<std::mutex> lock(g_backward_scratch.mutex);
+        g_backward_scratch.ensure(scratch_bytes, workspace_size);
+
+        pack_fp32_to_bf16(d_output_fp32, g_backward_scratch.d_output,
+            batch, heads, query_sequence, query_sequence, head_dim, stream);
+        std::unordered_map<fe::graph::Tensor_attributes::uid_t, void*> variant_pack = {
+            {Q_UID, q}, {K_UID, k}, {V_UID, v}, {O_UID, output},
+            {DO_UID, g_backward_scratch.d_output}, {STATS_UID, stats},
+            {DQ_UID, g_backward_scratch.d_q},
+            {DK_UID, g_backward_scratch.d_k},
+            {DV_UID, g_backward_scratch.d_v}
+        };
+        check_graph(backward_graph->execute(handle, variant_pack,
+            g_backward_scratch.workspace), "execute Cross-SDPA backward");
+        unpack_bf16_to_fp32(g_backward_scratch.d_q, d_q_fp32,
+            batch, heads, query_sequence, query_sequence, head_dim, stream);
+        unpack_bf16_to_fp32(g_backward_scratch.d_k, d_k_fp32,
+            batch, heads, key_value_sequence, key_value_sequence, head_dim, stream);
+        unpack_bf16_to_fp32(g_backward_scratch.d_v, d_v_fp32,
+            batch, heads, key_value_sequence, key_value_sequence, head_dim, stream);
+    }
+
+    int64_t allocated_bytes() const {
+        int64_t tensor_bytes = 2 * (query_elements + key_value_elements)
+            * static_cast<int64_t>(sizeof(__nv_bfloat16));
+        int64_t stats_bytes = batch * heads * query_sequence
+            * static_cast<int64_t>(sizeof(float));
+        return tensor_bytes + stats_bytes;
+    }
+};
+
 SdpaPlan* plan_from_handle(jlong handle) {
     if (handle == 0) {
         throw std::invalid_argument("SDPA plan handle is null.");
     }
     return reinterpret_cast<SdpaPlan*>(static_cast<uintptr_t>(handle));
+}
+
+CrossSdpaPlan* cross_plan_from_handle(jlong handle) {
+    if (handle == 0) {
+        throw std::invalid_argument("Cross-SDPA plan handle is null.");
+    }
+    return reinterpret_cast<CrossSdpaPlan*>(static_cast<uintptr_t>(handle));
 }
 
 }  // namespace
@@ -551,6 +818,88 @@ Java_com_omega_engine_nn_layer_gpu_CudnnFlashAttentionKernel_nativeDestroy(
     jlong handle) {
     try {
         delete plan_from_handle(handle);
+    } catch (const std::exception& e) {
+        throw_java(env, "java/lang/IllegalStateException", e.what());
+    }
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_omega_engine_nn_layer_gpu_CudnnCrossFlashAttentionKernel_nativeGetAllocatedBytes(
+    JNIEnv* env, jclass, jlong handle) {
+    try {
+        return static_cast<jlong>(cross_plan_from_handle(handle)->allocated_bytes());
+    } catch (const std::exception& e) {
+        throw_java(env, "java/lang/IllegalStateException", e.what());
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_omega_engine_nn_layer_gpu_CudnnCrossFlashAttentionKernel_nativeCreate(
+    JNIEnv* env,
+    jclass,
+    jint batch,
+    jint heads,
+    jint query_sequence,
+    jint key_value_sequence,
+    jint head_dim,
+    jboolean deterministic) {
+    try {
+        auto plan = std::make_unique<CrossSdpaPlan>(batch, heads,
+            query_sequence, key_value_sequence, head_dim,
+            deterministic == JNI_TRUE);
+        return static_cast<jlong>(reinterpret_cast<uintptr_t>(plan.release()));
+    } catch (const std::exception& e) {
+        throw_java(env, "java/lang/IllegalStateException", e.what());
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_omega_engine_nn_layer_gpu_CudnnCrossFlashAttentionKernel_nativeForward(
+    JNIEnv* env,
+    jclass,
+    jlong handle,
+    jobject q,
+    jobject k,
+    jobject v,
+    jobject output) {
+    try {
+        cross_plan_from_handle(handle)->forward(
+            pointer_from_jcuda(env, q),
+            pointer_from_jcuda(env, k),
+            pointer_from_jcuda(env, v),
+            pointer_from_jcuda(env, output));
+    } catch (const std::exception& e) {
+        throw_java(env, "java/lang/IllegalStateException", e.what());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_omega_engine_nn_layer_gpu_CudnnCrossFlashAttentionKernel_nativeBackward(
+    JNIEnv* env,
+    jclass,
+    jlong handle,
+    jobject d_output,
+    jobject d_q,
+    jobject d_k,
+    jobject d_v) {
+    try {
+        cross_plan_from_handle(handle)->backward(
+            pointer_from_jcuda(env, d_output),
+            pointer_from_jcuda(env, d_q),
+            pointer_from_jcuda(env, d_k),
+            pointer_from_jcuda(env, d_v));
+    } catch (const std::exception& e) {
+        throw_java(env, "java/lang/IllegalStateException", e.what());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_omega_engine_nn_layer_gpu_CudnnCrossFlashAttentionKernel_nativeDestroy(
+    JNIEnv* env, jclass, jlong handle) {
+    try {
+        delete cross_plan_from_handle(handle);
     } catch (const std::exception& e) {
         throw_java(env, "java/lang/IllegalStateException", e.what());
     }

@@ -162,7 +162,7 @@ public class OmegaDiT_T5_VAE_REPA extends Network {
         return this.main.getOutput();
     }
     
-    public Tensor forward_with_path_drop_cfg(Tensor input, Tensor t, Tensor t5Label, Tensor t5_null, Tensor attnMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float cfg_scale) {
+    public Tensor forward_with_path_drop_cfg(Tensor input, Tensor t, Tensor t5Label, Tensor t5_null, Tensor attnMask, Tensor nullAttnMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float cfg_scale) {
         /**
          * 设置输入数据
          */
@@ -174,7 +174,7 @@ public class OmegaDiT_T5_VAE_REPA extends Network {
         this.main.forward(input, t, t5Label, attnMask, cos1d, sin1d, cos2d, sin2d);
         this.main.getOutput().copyGPU(eps);
         this.main.uncond = true;
-        this.main.forward(input_null, t, t5_null, attnMask, cos1d, sin1d, cos2d, sin2d);
+        this.main.forward(input_null, t, t5_null, nullAttnMask, cos1d, sin1d, cos2d, sin2d);
         uncond_eps = this.main.getOutput();
         
         /**
@@ -187,7 +187,7 @@ public class OmegaDiT_T5_VAE_REPA extends Network {
         return eps;
     }
     
-    public Tensor forward_with_path_drop_cfg(ICPlan icplan, Tensor input, Tensor t, Tensor t5Label, Tensor clip_null, Tensor t5_null, Tensor attnMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float cfg_scale) {
+    public Tensor forward_with_path_drop_cfg(ICPlan icplan, Tensor input, Tensor t, Tensor t5Label, Tensor clip_null, Tensor t5_null, Tensor attnMask, Tensor nullAttnMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float cfg_scale) {
         /**
          * 设置输入数据
          */
@@ -199,7 +199,7 @@ public class OmegaDiT_T5_VAE_REPA extends Network {
         this.main.forward(input, t, t5Label, attnMask, cos1d, sin1d, cos2d, sin2d);
         this.main.getOutput().copyGPU(eps);
         this.main.uncond = true;
-        this.main.forward(input_null, t, t5_null, attnMask, cos1d, sin1d, cos2d, sin2d);
+        this.main.forward(input_null, t, t5_null, nullAttnMask, cos1d, sin1d, cos2d, sin2d);
         uncond_eps = this.main.getOutput();
         
         /**

@@ -409,6 +409,35 @@ public class RandomUtils {
             output.hostToDevice();
         }
     }
+
+    public static void gaussianRandomLogitNormalUniform(Tensor output, float mean, float std,
+            float logitNormalProbability, float uniformMin, float uniformMax) {
+        if (std < 0.0f) {
+            throw new IllegalArgumentException("std must be non-negative.");
+        }
+        if (logitNormalProbability < 0.0f || logitNormalProbability > 1.0f) {
+            throw new IllegalArgumentException("logitNormalProbability must be in [0, 1].");
+        }
+        if (uniformMin < 0.0f || uniformMax > 1.0f || uniformMin > uniformMax) {
+            throw new IllegalArgumentException("uniform range must satisfy 0 <= min <= max <= 1.");
+        }
+        if (output.data == null) {
+            output.data = new float[output.dataLength];
+        }
+
+        for (int i = 0; i < output.dataLength; i++) {
+            if (getInstance().nextFloat() < logitNormalProbability) {
+                double z = getInstance().nextGaussian() * std + mean;
+                output.data[i] = (float) (1.0 / (1.0 + Math.exp(-z)));
+            } else {
+                output.data[i] = uniformMin + getInstance().nextFloat() * (uniformMax - uniformMin);
+            }
+        }
+
+        if (output.isHasGPU()) {
+            output.hostToDevice();
+        }
+    }
     
     public static void gaussianRandomLogitNormal(Tensor output, Tensor rnd, float mean, float std) {
     	if( output.data == null) {

@@ -31,6 +31,7 @@ import com.omega.engine.nn.network.dit.OmegaDiTFullLabel;
 import com.omega.engine.nn.network.dit.OmegaDiT_Self_Flow;
 import com.omega.engine.nn.network.dit.OmegaDiT_T5;
 import com.omega.engine.nn.network.dit.OmegaDiT_T5_VAE_REPA;
+import com.omega.engine.nn.network.dit.OmegaDiT_DINO_FORCING;
 import com.omega.engine.nn.network.dit.SanaDiT;
 import com.omega.engine.nn.network.video.OmegaVideo;
 import com.omega.engine.nn.network.video.OmegaVideo2;
@@ -382,7 +383,7 @@ public class ICPlan {
 		return out;
 	}
 	
-	public Tensor forward_with_path_drop_cfg(OmegaDiT_T5 dit, Tensor y0, Tensor t, Tensor t5, Tensor t5_null, Tensor mask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor y1, Tensor eps, float cfg_scale) {
+	public Tensor forward_with_path_drop_cfg(OmegaDiT_T5 dit, Tensor y0, Tensor t, Tensor t5, Tensor t5_null, Tensor mask, Tensor nullMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor y1, Tensor eps, float cfg_scale) {
 		ininT(0, 1, count);
 		int j = 1;
 		Tensor out = null;
@@ -393,7 +394,7 @@ public class ICPlan {
 			float dt = t1 - t0;
 			MatrixUtils.val(t.data, t0);
 			t.hostToDevice();
-			f0 = dit.forward_with_path_drop_cfg(y0, t, t5, t5_null, mask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
+			f0 = dit.forward_with_path_drop_cfg(y0, t, t5, t5_null, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
 			dit.tensorOP.mul(f0, dt, f0);
 			dit.tensorOP.add(y0, f0, y1);
 			float tj = T[j];
@@ -1109,8 +1110,37 @@ public class ICPlan {
 		out = euler_step_v(dit, y0, t, context, null_context, cos, sin, eps, t0, t1, cfg_scale);
 		return out;
 	}
+
+	public Tensor forward_with_path_drop_cfg_heun_step_v(OmegaDiT_DINO_FORCING dit,
+			Tensor y0, Tensor t, Tensor context, Tensor null_context,
+			Tensor condDinoCondition, Tensor nullDinoCondition,
+			Tensor cos, Tensor sin, Tensor eps, Tensor eps2, float cfg_scale) {
+		ininT(0, 1, count);
+		condDinoCondition.clearGPU();
+		nullDinoCondition.clearGPU();
+
+		for (int i = 0; i < count - 2; i++) {
+			float t0 = T[i];
+			float t1 = T[i + 1];
+			MatrixUtils.val(t.data, t0);
+			t.hostToDevice();
+			Tensor z = heun_step_v(dit, y0, t, context, null_context,
+					condDinoCondition, nullDinoCondition, cos, sin,
+					eps, eps2, t0, t1, cfg_scale);
+			dit.tensorOP.copyGPU(z, y0);
+		}
+
+		// The final interval uses Euler, matching the existing OmegaDiT sampler.
+		float t0 = T[count - 2];
+		float t1 = T[count - 1];
+		MatrixUtils.val(t.data, t0);
+		t.hostToDevice();
+		return euler_step_v(dit, y0, t, context, null_context,
+				condDinoCondition, nullDinoCondition, cos, sin,
+				eps, t0, t1, cfg_scale);
+	}
 	
-	public Tensor forward_with_path_drop_cfg_heun_step_v(OmegaDiT_T5 dit, Tensor y0, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float cfg_scale) {
+	public Tensor forward_with_path_drop_cfg_heun_step_v(OmegaDiT_T5 dit, Tensor y0, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor nullMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float cfg_scale) {
 		ininT(0, 1, count);
 		Tensor out = null;
 		for(int i = 0;i<count - 2;i++) {
@@ -1118,7 +1148,7 @@ public class ICPlan {
 			float t1 = T[i + 1];
 			MatrixUtils.val(t.data, t0);
 			t.hostToDevice();
-			Tensor z = heun_step_v(dit, y0, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, eps2, t0, t1, cfg_scale);
+			Tensor z = heun_step_v(dit, y0, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, eps2, t0, t1, cfg_scale);
 			dit.tensorOP.copyGPU(z, y0);
 		}
 		//last step euler
@@ -1126,11 +1156,11 @@ public class ICPlan {
 		float t0 = T[count-2];
 		float t1 = T[count-1];
 		MatrixUtils.val(t.data, t0);
-		out = euler_step_v(dit, y0, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, t0, t1, cfg_scale);
+		out = euler_step_v(dit, y0, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, t0, t1, cfg_scale);
 		return out;
 	}
 	
-	public Tensor forward_with_path_drop_cfg_heun_step_v(OmegaDiT_T5_VAE_REPA dit, Tensor y0, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float cfg_scale) {
+	public Tensor forward_with_path_drop_cfg_heun_step_v(OmegaDiT_T5_VAE_REPA dit, Tensor y0, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor nullMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float cfg_scale) {
 		ininT(0, 1, count);
 		Tensor out = null;
 		for(int i = 0;i<count - 2;i++) {
@@ -1138,7 +1168,7 @@ public class ICPlan {
 			float t1 = T[i + 1];
 			MatrixUtils.val(t.data, t0);
 			t.hostToDevice();
-			Tensor z = heun_step_v(dit, y0, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, eps2, t0, t1, cfg_scale);
+			Tensor z = heun_step_v(dit, y0, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, eps2, t0, t1, cfg_scale);
 			dit.tensorOP.copyGPU(z, y0);
 		}
 		//last step euler
@@ -1146,7 +1176,7 @@ public class ICPlan {
 		float t0 = T[count-2];
 		float t1 = T[count-1];
 		MatrixUtils.val(t.data, t0);
-		out = euler_step_v(dit, y0, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, t0, t1, cfg_scale);
+		out = euler_step_v(dit, y0, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, t0, t1, cfg_scale);
 		return out;
 	}
 	
@@ -1178,9 +1208,38 @@ public class ICPlan {
 		
 		return z_next;
 	}
+
+	public Tensor heun_step_v(OmegaDiT_DINO_FORCING dit, Tensor z, Tensor t,
+			Tensor context, Tensor null_context,
+			Tensor condDinoCondition, Tensor nullDinoCondition,
+			Tensor cos, Tensor sin, Tensor eps, Tensor eps2,
+			float t0, float t1, float cfg_scale) {
+		Tensor vPredT = dit.forwardDinoForcingWithCfg(z, t, context, null_context,
+				condDinoCondition, nullDinoCondition, cos, sin, eps, cfg_scale);
+
+		if (tmp == null || tmp.dataLength != z.dataLength) {
+			tmp = Tensor.createGPUTensor(tmp, z.shape(), true);
+		}
+		float dt = t1 - t0;
+
+		Tensor zNextEuler = tmp;
+		dit.tensorOP.mul(vPredT, dt, zNextEuler);
+		dit.tensorOP.add(z, zNextEuler, zNextEuler);
+
+		MatrixUtils.val(t.data, t1);
+		t.hostToDevice();
+		Tensor vPredTNext = dit.forwardDinoForcingWithCfg(zNextEuler, t, context,
+				null_context, condDinoCondition, nullDinoCondition,
+				cos, sin, eps2, cfg_scale);
+
+		dit.tensorOP.add(vPredT, vPredTNext, vPredTNext);
+		dit.tensorOP.mul(vPredTNext, 0.5f * dt, vPredTNext);
+		dit.tensorOP.add(z, vPredTNext, vPredTNext);
+		return vPredTNext;
+	}
 	
-	public Tensor heun_step_v(OmegaDiT_T5 dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float t0, float t1, float cfg_scale) {
-		Tensor v_pred_t = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
+	public Tensor heun_step_v(OmegaDiT_T5 dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor nullMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float t0, float t1, float cfg_scale) {
+		Tensor v_pred_t = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
 		
 		if(tmp == null) {
 			tmp = Tensor.createGPUTensor(tmp, z.shape(), true);
@@ -1195,7 +1254,7 @@ public class ICPlan {
 		//set t_next
 		MatrixUtils.val(t.data, t1);
 		t.hostToDevice();
-		Tensor v_pred_t_next = dit.forward_with_path_drop_cfg(z_next_euler, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps2, cfg_scale);
+		Tensor v_pred_t_next = dit.forward_with_path_drop_cfg(z_next_euler, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps2, cfg_scale);
 		
 		//v_pred = 0.5 * (v_pred_t + v_pred_t_next)
 		dit.tensorOP.add(v_pred_t, v_pred_t_next, v_pred_t_next);
@@ -1208,8 +1267,8 @@ public class ICPlan {
 		return z_next;
 	}
 	
-	public Tensor heun_step_v(OmegaDiT_T5_VAE_REPA dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float t0, float t1, float cfg_scale) {
-		Tensor v_pred_t = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
+	public Tensor heun_step_v(OmegaDiT_T5_VAE_REPA dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor nullMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, Tensor eps2, float t0, float t1, float cfg_scale) {
+		Tensor v_pred_t = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
 		
 		if(tmp == null) {
 			tmp = Tensor.createGPUTensor(tmp, z.shape(), true);
@@ -1224,7 +1283,7 @@ public class ICPlan {
 		//set t_next
 		MatrixUtils.val(t.data, t1);
 		t.hostToDevice();
-		Tensor v_pred_t_next = dit.forward_with_path_drop_cfg(z_next_euler, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps2, cfg_scale);
+		Tensor v_pred_t_next = dit.forward_with_path_drop_cfg(z_next_euler, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps2, cfg_scale);
 		
 		//v_pred = 0.5 * (v_pred_t + v_pred_t_next)
 		dit.tensorOP.add(v_pred_t, v_pred_t_next, v_pred_t_next);
@@ -1244,18 +1303,31 @@ public class ICPlan {
 		dit.tensorOP.add(z, v_pred, v_pred);
 		return v_pred;
 	}
+
+	public Tensor euler_step_v(OmegaDiT_DINO_FORCING dit, Tensor z, Tensor t,
+			Tensor context, Tensor null_context,
+			Tensor condDinoCondition, Tensor nullDinoCondition,
+			Tensor cos, Tensor sin, Tensor eps,
+			float t0, float t1, float cfg_scale) {
+		float dt = t1 - t0;
+		Tensor vPred = dit.forwardDinoForcingWithCfg(z, t, context, null_context,
+				condDinoCondition, nullDinoCondition, cos, sin, eps, cfg_scale);
+		dit.tensorOP.mul(vPred, dt, vPred);
+		dit.tensorOP.add(z, vPred, vPred);
+		return vPred;
+	}
 	
-	public Tensor euler_step_v(OmegaDiT_T5 dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float t0, float t1, float cfg_scale) {
+	public Tensor euler_step_v(OmegaDiT_T5 dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor nullMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float t0, float t1, float cfg_scale) {
 		float t_ = t1 - t0;
-		Tensor v_pred = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
+		Tensor v_pred = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
 		dit.tensorOP.mul(v_pred, t_, v_pred);
 		dit.tensorOP.add(z, v_pred, v_pred);
 		return v_pred;
 	}
 	
-	public Tensor euler_step_v(OmegaDiT_T5_VAE_REPA dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float t0, float t1, float cfg_scale) {
+	public Tensor euler_step_v(OmegaDiT_T5_VAE_REPA dit, Tensor z, Tensor t, Tensor context, Tensor null_context, Tensor mask, Tensor nullMask, Tensor cos1d, Tensor sin1d, Tensor cos2d, Tensor sin2d, Tensor eps, float t0, float t1, float cfg_scale) {
 		float t_ = t1 - t0;
-		Tensor v_pred = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
+		Tensor v_pred = dit.forward_with_path_drop_cfg(z, t, context, null_context, mask, nullMask, cos1d, sin1d, cos2d, sin2d, eps, cfg_scale);
 		dit.tensorOP.mul(v_pred, t_, v_pred);
 		dit.tensorOP.add(z, v_pred, v_pred);
 		return v_pred;
@@ -1541,6 +1613,10 @@ public class ICPlan {
 	
 	public void t_new(Tensor t, float mean, float std) {
 		RandomUtils.gaussianRandomLogitNormalNew(t, mean, std);
+	}
+
+	public void t_mix(Tensor t, float mean, float std, float logitNormalProbability, float uniformMin, float uniformMax) {
+		RandomUtils.gaussianRandomLogitNormalUniform(t, mean, std, logitNormalProbability, uniformMin, uniformMax);
 	}
 	
 	public void maximum(Tensor a, Tensor b, Tensor c) {

@@ -15,7 +15,8 @@ public final class CudnnFlashAttentionKernel implements AutoCloseable {
 
     private static final String LIBRARY_PROPERTY = "omega.cudnn.sdpa.library";
     
-    private static final String libPath = "/omega/native/lib/linux-x86_64/cu11-cudnn8/libomega_cudnn_sdpa.so";
+    private static final String DEFAULT_LIBRARY =
+            "/omega/native/lib/linux-x86_64/cu11-cudnn8/libomega_cudnn_sdpa.so";
 
     private static final boolean LOADED;
     private static final Throwable LOAD_ERROR;
@@ -24,13 +25,9 @@ public final class CudnnFlashAttentionKernel implements AutoCloseable {
         boolean loaded = false;
         Throwable error = null;
         try {
-//            String libraryPath = System.getProperty(LIBRARY_PROPERTY);
-//            if (libraryPath == null || libraryPath.trim().isEmpty()) {
-//                System.loadLibrary("omega_cudnn_sdpa");
-//            } else {
-//                System.load(libraryPath);
-//            }
-            System.load(libPath);
+            String libraryPath = System.getProperty(LIBRARY_PROPERTY);
+            System.load(libraryPath == null || libraryPath.trim().isEmpty()
+                    ? DEFAULT_LIBRARY : libraryPath);
             loaded = true;
         } catch (Throwable e) {
             error = e;

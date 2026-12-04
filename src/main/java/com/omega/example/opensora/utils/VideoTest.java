@@ -19,6 +19,8 @@ import com.omega.engine.loss.LossType;
 import com.omega.engine.nn.network.ClipTextModel;
 import com.omega.engine.nn.network.RunModel;
 import com.omega.engine.nn.network.vae.LTXVideo_VAE;
+import com.omega.engine.nn.network.vae.Wan2_2_VAE;
+import com.omega.engine.nn.network.vae.WanVAEWeightLoader;
 import com.omega.engine.tensor.Tensor;
 import com.omega.engine.updater.UpdaterType;
 import com.omega.example.common.ModeLoaderlUtils;
@@ -291,6 +293,108 @@ public class VideoTest {
 			e.printStackTrace();
 		}
 		
+	}
+
+	public static void wan2_2_vae() {
+		String manifestPath = "D:\\models\\wan2.2\\wan22_vae.json";
+		String weightPath = "D:\\models\\wan2.2\\wan22_vae.bin";
+		String videoPath = "D:\\test\\ar\\vc-922a4f51-fe75-5d3a-9afc-e670df2d4638.mp4";
+		String outputPath = "D:\\test\\video\\wan22_";
+		wan2_2_vae(manifestPath, weightPath, videoPath, outputPath);
+	}
+
+	/**
+	 * Wan2.2 VAE encode/decode test. The input and reconstructed videos are both
+	 * written to disk so frame order, colors and temporal consistency can be checked.
+	 */
+	public static void wan2_2_vae(String manifestPath, String weightPath,
+			String videoPath, String outputPath) {
+		try {
+			int batchSize = 1;
+			int channels = 3;
+			int numFrames = 33;
+			int height = 256;
+			int width = 256;
+
+			Wan2_2_VAE vae = new Wan2_2_VAE(numFrames, height, width);
+			vae.CUDNN = true;
+			vae.RUN_MODEL = RunModel.EVAL;
+			WanVAEWeightLoader.load(vae, manifestPath, weightPath);
+
+			Tensor input = new Tensor(batchSize, channels * numFrames, height, width,
+					true);
+			VideoReaderExample.loadVideo2Tensor(videoPath, numFrames, height, width,
+					input, 0);
+			input.hostToDevice();
+
+			File outputFile = new File(outputPath).getAbsoluteFile();
+			File outputDirectory = outputFile.getParentFile();
+			if (outputDirectory != null && !outputDirectory.exists()) {
+				outputDirectory.mkdirs();
+			}
+
+			Tensor inputFrames = new Tensor(batchSize * numFrames, channels, height,
+					width, true);
+			vae.tensorOP.permute(input, inputFrames,
+					new int[] {batchSize, channels, numFrames, height, width},
+					new int[] {batchSize, numFrames, channels, height, width},
+					new int[] {0, 2, 1, 3, 4});
+			inputFrames.syncHost();
+			tensor2video(inputFrames, batchSize, numFrames, channels, height, width,
+					outputPath + "source_");
+
+			Tensor outputFrames = new Tensor(batchSize * numFrames, channels, height,
+					width, true);
+			for (int it = 0; it < 2; it++) {
+				long start = System.nanoTime();
+				Tensor latent = vae.encode(input);
+				Tensor decoder = vae.decode(latent);
+				vae.tensorOP.permute(decoder, outputFrames,
+						new int[] {batchSize, channels, numFrames, height, width},
+						new int[] {batchSize, numFrames, channels, height, width},
+						new int[] {0, 2, 1, 3, 4});
+				JCudaDriver.cuCtxSynchronize();
+				double costTime = (System.nanoTime() - start) / 1.0e6;
+
+				latent.showShape("wan22_latent");
+				outputFrames.syncHost();
+				checkWanVAEOutput(outputFrames);
+				tensor2video(outputFrames, batchSize, numFrames, channels, height, width,
+						outputPath + "reconstruction_" + it + "_");
+				System.out.println("Wan2.2 VAE iteration " + it + " costTime: "
+						+ costTime + "ms.");
+			}
+		} catch (Exception e) {
+			e.printStackTrace();
+			throw new RuntimeException("Wan2.2 VAE test failed.", e);
+		}
+	}
+
+	private static void checkWanVAEOutput(Tensor output) {
+		double sum = 0.0;
+		double squareSum = 0.0;
+		for (int i = 0; i < output.dataLength; i++) {
+			float value = output.data[i];
+			if (!Float.isFinite(value)) {
+				throw new IllegalStateException("Wan2.2 VAE output contains " + value
+						+ " at index " + i + ".");
+			}
+			if (value < -1.0001f || value > 1.0001f) {
+				throw new IllegalStateException("Wan2.2 VAE output is outside [-1,1]: "
+						+ value + " at index " + i + ".");
+			}
+			sum += value;
+			squareSum += value * value;
+		}
+		double mean = sum / output.dataLength;
+		double variance = Math.max(0.0,
+				squareSum / output.dataLength - mean * mean);
+		double std = Math.sqrt(variance);
+		if (std < 1.0e-4) {
+			throw new IllegalStateException("Wan2.2 VAE output is effectively constant: std="
+					+ std);
+		}
+		System.out.println("Wan2.2 VAE output mean: " + mean + ", std: " + std);
 	}
 	
 	public static void img_vae() {
@@ -909,7 +1013,9 @@ public class VideoTest {
 	
 	public static void main(String[] args) {
 		try {
+			wan2_2_vae();
 //			vae();
+			// wan2_2_vae();
 //			img_vae();
 //			latend_vae();
 //			create10WDataset();
@@ -920,7 +1026,7 @@ public class VideoTest {
 //			createVideoClipByJson();
 //			create5WVideoLatend();
 //			create5WVideoClip();
-			test10WVideoLatend();
+//			test10WVideoLatend();
 		} catch (Exception e) {
 	        // TODO: handle exception
 	        e.printStackTrace();

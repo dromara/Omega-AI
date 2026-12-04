@@ -107,13 +107,23 @@ public class DiTMaskCaptionEmbeddingLayer extends Layer {
                     "attnMask must contain batchSize * token_num elements.");
         }
         this.attnMask = attnMask;
-        maskedInput = Tensor.createGPUTensor(maskedInput, input.shape(), true);
-        if(network.RUN_MODEL == RunModel.TRAIN && uncond_prob > 0 && (mask == null || mask.number != batchSize)) {
-         mask = Tensor.createGPUTensor(mask, batchSize, 1, 1, 1, true);
+        if(!sameShape(maskedInput, input)) {
+            maskedInput = Tensor.createGPUTensor(maskedInput, input.shape(), true);
         }
-        if(network.RUN_MODEL == RunModel.TRAIN && uncond_prob > 0) {
+        if(network.RUN_MODEL == RunModel.TRAIN && uncond_prob > 0 && (mask == null || mask.number != batchSize)) {
+            mask = Tensor.createGPUTensor(mask, batchSize, 1, 1, 1, true);
+        }
+        if(network.RUN_MODEL == RunModel.TRAIN && uncond_prob > 0 && !sameShape(fusedAttnMask, attnMask)) {
             fusedAttnMask = Tensor.createGPUTensor(fusedAttnMask, attnMask.shape(), true);
         }
+    }
+
+    private boolean sameShape(Tensor left, Tensor right) {
+        return left != null
+                && left.number == right.number
+                && left.channel == right.channel
+                && left.height == right.height
+                && left.width == right.width;
     }
 
     @Override

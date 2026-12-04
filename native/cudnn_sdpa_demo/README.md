@@ -86,6 +86,31 @@ loop. Memory output includes the reference core training tensors, the exact
 native SDPA plan allocation, and the allocation delta observed by the CUDA
 driver.
 
+## MiniSora joint attention
+
+MiniSora uses `[text, video]` joint self-attention. The two text preamble
+blocks and all joint blocks can use the same cuDNN SDPA wrapper. Text Q/K
+receive 1D RoPE, video Q/K receive 3D RoPE, and V is never rotated. Following
+MiniT2I, T5 padding is replaced outside attention by the trainable mask token;
+there is no additional softmax mask inside attention.
+
+`MiniSoraCrossAttention` remains only for old comparison tests and is not used
+by the current model topology.
+
+Run the standard and SDPA branches in separate JVMs for comparable memory
+measurements. Each run performs a warmup and two measured loops, and reports
+the second loop separately:
+
+```bash
+for flash in false true; do
+  java \
+    -Domega.cudnn.sdpa.library="$PWD/build/cudnn_sdpa_demo/libomega_cudnn_sdpa.so" \
+    -Dminisora.cross.flash="$flash" \
+    -cp "target/test-classes:target/classes:$(cat classpath.txt)" \
+    com.omega.engine.nn.layer.dit.minisora.MiniSoraCrossFlashAttentionBenchmark
+done
+```
+
 cuDNN releases below 8.9.7 require the key/value sequence dimension to be a
 multiple of 64. The JNI library pads BHSD tensors internally and supplies
 `padding_mask`, `SEQ_LEN_Q`, and `SEQ_LEN_KV` to cuDNN, then removes the padding

@@ -972,10 +972,10 @@ public class DatasetCreater {
     	
     	try {
 
-    		String outputPath = "/root/gpufree-data/6m/flux2vae_latend.bin";
+    		String outputPath = "/root/gpufree-data/2m/flux2vae_latend_256.bin";
     		
-        	String labelPath = "/root/gpufree-data/6m/labels.json";
-            String imgDirPath = "/root/gpufree-data/6m/256/";
+        	String labelPath = "/root/gpufree-data/2m/labels.json";
+            String imgDirPath = "/root/gpufree-data/2m/256/";
             boolean horizontalFilp = false;
             int imgSize = 256;
             int maxContextLen = 77;

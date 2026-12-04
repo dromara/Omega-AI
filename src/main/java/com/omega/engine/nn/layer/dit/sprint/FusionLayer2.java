@@ -156,6 +156,15 @@ public class FusionLayer2 extends Layer {
     	this.output = fusion_proj.getOutput();
     }
     
+    public void output_same(Tensor encoder) {
+    	if(network.RUN_MODEL == RunModel.TRAIN && path_drop_prob > 0 && pdp < path_drop_prob) {
+    		pmKernel.set_mask_igone(weight, input, FT + TT, 0, embedDim);
+    	}
+    	Tensor_OP().cat_width(encoder, input, e_m, embedDim, embedDim);
+    	fusion_proj.forward(e_m);
+    	this.output = fusion_proj.getOutput();
+    }
+    
     public void output_uncond(Tensor encoder) {
     	pmKernel.set_mask_igone(weight, input, FT + TT, 0, embedDim);
     	Tensor_OP().cat_width(encoder, input, e_m, embedDim, embedDim);
@@ -289,6 +298,22 @@ public class FusionLayer2 extends Layer {
          * 计算输出
          */
         this.output(encoder);
+    }
+    
+    public void forward_same(Tensor input, Tensor encoder) {
+        // TODO Auto-generated method stub
+        /**
+         * 设置输入
+         */
+        this.setInput(input);
+        /**
+         * 参数初始化
+         */
+        this.init();
+        /**
+         * 计算输出
+         */
+        this.output_same(encoder);
     }
     
     public void forward_uncond(Tensor input, Tensor encoder) {

@@ -42,6 +42,8 @@ import com.omega.engine.nn.network.dit.MMJiT_Sprint;
 import com.omega.engine.nn.network.dit.OmegaDiT;
 import com.omega.engine.nn.network.dit.OmegaDiT2;
 import com.omega.engine.nn.network.dit.OmegaDiTFullLabel;
+import com.omega.engine.nn.network.dit.OmegaDiT_DINO_FORCING;
+import com.omega.engine.nn.network.dit.OmegaDiT_DINO_FORCING_SPRINT;
 import com.omega.engine.nn.network.dit.OmegaDiT_Self_Flow;
 import com.omega.engine.nn.network.dit.OmegaDiT_T5;
 import com.omega.engine.nn.network.dit.OmegaDiT_T5_VAE_REPA;
@@ -58,9 +60,69 @@ import com.omega.engine.nn.network.video.OmegaVideo;
 import com.omega.engine.nn.network.video.OmegaVideo2;
 import com.omega.engine.nn.network.video.OmegaVideoI2V;
 import com.omega.engine.nn.network.video.OmegaVideoI2V2;
+import com.omega.engine.nn.network.video.MiniSora;
 import com.omega.engine.tensor.Tensor;
 
 public class ModelUtils {
+
+	public static void saveModel(MiniSora model, String outpath) {
+        File file = new File(outpath);
+        if (!file.exists()) {
+            try {
+                file.createNewFile();
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
+        try (RandomAccessFile rFile = new RandomAccessFile(file, "rw")) {
+            System.out.println("start save model...");
+            model.saveModel(rFile);
+            System.out.println("model save success...");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+	public static void loadModel(MiniSora model, String inputPath) {
+        try (RandomAccessFile file = new RandomAccessFile(inputPath, "r")) {
+            System.out.println("start load model...");
+            model.loadModel(file);
+            System.out.println("model load success...");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+	
+	public static void saveModel(OmegaDiT_DINO_FORCING_SPRINT model, String outpath) {
+        File file = new File(outpath);
+        if (!file.exists()) {
+            try {
+                file.createNewFile();
+            } catch (IOException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            }
+        }
+        try (RandomAccessFile rFile = new RandomAccessFile(file, "rw")) {
+            System.out.println("start save model...");
+            model.saveModel(rFile);
+            System.out.println("model save success...");
+        } catch (Exception e) {
+            // TODO: handle exception
+            e.printStackTrace();
+        }
+    }
+	
+	public static void loadModel(OmegaDiT_DINO_FORCING_SPRINT model, String inputPath) {
+        try (RandomAccessFile File = new RandomAccessFile(inputPath, "r")) {
+            System.out.println("start load model...");
+            model.loadModel(File);
+            System.out.println("model load success...");
+        } catch (Exception e) {
+            // TODO: handle exception
+            e.printStackTrace();
+        }
+    }
 	
 	public static void saveModel(OmegaDiT_T5_VAE_REPA model, String outpath) {
         File file = new File(outpath);
@@ -755,6 +817,34 @@ public class ModelUtils {
             System.out.println("model load success...");
         } catch (Exception e) {
             // TODO: handle exception
+            e.printStackTrace();
+        }
+    }
+
+	public static void saveModel(OmegaDiT_DINO_FORCING model, String outpath) {
+        File file = new File(outpath);
+        if (!file.exists()) {
+            try {
+                file.createNewFile();
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
+        try (RandomAccessFile rFile = new RandomAccessFile(file, "rw")) {
+            System.out.println("start save model...");
+            model.saveModel(rFile);
+            System.out.println("model save success...");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+	public static void loadModel(OmegaDiT_DINO_FORCING model, String inputPath) {
+        try (RandomAccessFile file = new RandomAccessFile(inputPath, "r")) {
+            System.out.println("start load model...");
+            model.loadModel(file);
+            System.out.println("model load success...");
+        } catch (Exception e) {
             e.printStackTrace();
         }
     }

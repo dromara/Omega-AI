@@ -452,24 +452,23 @@ public class RMSLayer extends NormalizationLayer {
     }
 
     public void saveModel(RandomAccessFile outputStream) throws IOException {
-//    	if(hasParams) {
-//    		ModelUtils.saveParams(outputStream, gamma);
-//    	}
-    	ModelUtils.saveParams(outputStream, gamma);
+		if(hasParams) {
+			ModelUtils.saveParams(outputStream, gamma);
+		}
     }
 
     public void loadModel(RandomAccessFile inputStream) throws IOException {
-        init();
-        ModelUtils.loadParams(inputStream, gamma);
+		if(hasParams) {
+			init();
+			ModelUtils.loadParams(inputStream, gamma);
+		}
     }
 
     public void loadModel(RandomAccessFile inputStream, int channel, int height, int width, BNType bnType) throws IOException {
-//    	if(hasParams) {
-//	        init(channel, height, width, bnType);
-//	        ModelUtils.loadParams(inputStream, gamma);
-//    	}
-    	init(channel, height, width, bnType);
-        ModelUtils.loadParams(inputStream, gamma);
+		if(hasParams) {
+			init(channel, height, width, bnType);
+			ModelUtils.loadParams(inputStream, gamma);
+		}
     }
 
     

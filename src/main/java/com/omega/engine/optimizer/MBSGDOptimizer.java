@@ -19,8 +19,10 @@ import com.omega.engine.gpu.GPUOP;
 import com.omega.engine.nn.data.BaseData;
 import com.omega.engine.nn.grad.GradClipping;
 import com.omega.engine.nn.layer.Layer;
+import com.omega.engine.nn.layer.dit.kernel.ContextMaskKernel;
 import com.omega.engine.nn.layer.dit.video.rope.RoPE3DKernel;
 import com.omega.engine.nn.layer.gpu.RoPEKernel;
+
 import com.omega.engine.nn.network.ClipText;
 import com.omega.engine.nn.network.ClipTextModel;
 import com.omega.engine.nn.network.DiffusionUNet;
@@ -56,8 +58,10 @@ import com.omega.engine.nn.network.dit.MMDiT;
 import com.omega.engine.nn.network.dit.MMDiT_RoPE;
 import com.omega.engine.nn.network.dit.MMJiT;
 import com.omega.engine.nn.network.dit.MMJiT_REPA;
+
 import com.omega.engine.nn.network.dit.MMJiT_Sprint;
 import com.omega.engine.nn.network.dit.OmegaDiT;
+import com.omega.engine.nn.network.dit.OmegaDiT_DINO_FORCING;
 import com.omega.engine.nn.network.dit.OmegaDiT2;
 import com.omega.engine.nn.network.dit.OmegaDiTFullLabel;
 import com.omega.engine.nn.network.dit.OmegaDiT_Self_Flow;
@@ -78,6 +82,7 @@ import com.omega.engine.nn.network.video.OmegaVideo;
 import com.omega.engine.nn.network.video.OmegaVideo2;
 import com.omega.engine.nn.network.video.OmegaVideoI2V;
 import com.omega.engine.nn.network.video.OmegaVideoI2V2;
+import com.omega.engine.nn.network.video.MiniSora;
 import com.omega.engine.nn.network.vqgan.LPIPS;
 import com.omega.engine.nn.network.vqgan.PatchGANDiscriminator;
 import com.omega.engine.optimizer.lr.LearnRateUpdate;
@@ -86,12 +91,13 @@ import com.omega.example.diffusion.utils.DiffusionImageDataLoader;
 import com.omega.example.dit.dataset.ImageClipDataLoader;
 import com.omega.example.dit.dataset.ImageClip_REAP_DataLoader;
 import com.omega.example.dit.dataset.LatendDataset;
-import com.omega.example.dit.dataset.LatendDataset_t5;
 import com.omega.example.dit.dataset.LatendDataset_t5_clip;
 import com.omega.example.dit.models.ICPlan;
 import com.omega.example.dit.models.IDDPM;
 import com.omega.example.dit.utils.RandomMaskUtils;
 import com.omega.example.opensora.dataset.LatendDatasetI2V;
+import com.omega.example.opensora.dataset.MiniSoraDataset;
+import com.omega.example.opensora.utils.MiniSoraFlow;
 import com.omega.example.opensora.vae.dataset.VideoDataLoaderEN;
 import com.omega.example.rnn.data.OneHotDataLoader;
 import com.omega.example.rnn.data.RNNDataLoader;
@@ -15362,6 +15368,13 @@ public class MBSGDOptimizer extends Optimizer {
         }
     }
     
+    /**
+     * RG-B training with x-prediction, DINO REPA and an EMA stop-gradient
+     * representation-guidance target. The EMA target is enabled after warmup
+     * and only for samples with t > rgThreshold.
+     */
+
+
     public void train_Flux_Sprint_ICPlan_V_T5(T5Encoder t5, Dinov2 repa, SDImageLoader dataLoader, LatendDataset trainingData, ICPlan icplan, String weightPath, int weightCount) {
         // TODO Auto-generated method stub
         try {
@@ -15668,7 +15681,7 @@ public class MBSGDOptimizer extends Optimizer {
                      * vae repa
                      */
                     Tensor vaeLoss = network.vaeRepaLoss(latend, 0.05f);
-                    network.vaeRepaLossDiff(latend, 0.05f, 1.0f);
+                    network.vaeRepaLossDiff(latend, 0.05f, 0.1f);
                     
                     /**
                      * back
@@ -15678,7 +15691,7 @@ public class MBSGDOptimizer extends Optimizer {
                     /**
                      * update
                      */
-                    network.clipGradNormFast(1.0f);
+                    //network.clipGradNormFast(1.0f);
                     network.update();
                     JCudaDriver.cuCtxSynchronize();
                     
@@ -15718,7 +15731,7 @@ public class MBSGDOptimizer extends Optimizer {
 //                        System.out.println(msg);
                         
                         if ((it + 1) % 10000 == 0) {
-                            String save_model_path = weightPath + "/flux_sprint_b1_t5_" + i + "_" + it + ".model";
+                            String save_model_path = weightPath + "/flux_sprint_b1_t5_" + i + "_" + (it + 1) + ".model";
                             ModelUtils.saveModel(network, save_model_path);
                         }
                         
@@ -16249,6 +16262,206 @@ public class MBSGDOptimizer extends Optimizer {
         }
     }
     
+    /**
+     * MiniSora flow-matching training on pre-encoded LTX latents. T5 token
+     * encoding and the frozen T5 encoder forward are executed for every
+     * batch. The latent tensor keeps the framework's flattened [B,C*T,H,W]
+     * representation while normalization broadcasts over the original LTX
+     * channel dimension.
+     */
+    public void train_mini_sora_flow(T5Encoder t5,
+            MiniSoraDataset trainingData, MiniSoraFlow flow, ICPlan icplan,
+            String weightPath, Tensor mean, Tensor std,
+            float latentScalingFactor, float timestepShift,
+            float captionDropProbability, int weightCount) {
+        try {
+            MiniSora network = (MiniSora) this.network;
+
+            int latentChannels = network.config.inChannels
+                    * network.config.maxFrames;
+            if (trainingData.channel != latentChannels
+                    || trainingData.height != network.config.latentHeight
+                    || trainingData.width != network.config.latentWidth) {
+                throw new IllegalArgumentException(
+                        "MiniSora latent dataset shape must be ["
+                        + latentChannels + ","
+                        + network.config.latentHeight + ","
+                        + network.config.latentWidth + "].");
+            }
+            if (trainingData.maxContext != network.config.textTokens) {
+                throw new IllegalArgumentException(
+                        "MiniSora text token count must be "
+                        + network.config.textTokens + ".");
+            }
+            if (mean.dataLength != network.config.inChannels
+                    || std.dataLength != network.config.inChannels) {
+                throw new IllegalArgumentException(
+                        "MiniSora latent mean/std must contain "
+                        + network.config.inChannels + " values.");
+            }
+            if (timestepShift <= 0.0f) {
+                throw new IllegalArgumentException(
+                        "MiniSora timestep shift must be positive.");
+            }
+            if (!Float.isFinite(latentScalingFactor)
+                    || latentScalingFactor <= 0.0f) {
+                throw new IllegalArgumentException(
+                        "LTX VAE scaling factor must be positive.");
+            }
+            if (captionDropProbability < 0.0f
+                    || captionDropProbability > 1.0f) {
+                throw new IllegalArgumentException(
+                        "MiniSora caption drop probability must be in [0,1].");
+            }
+
+            this.dataSize = trainingData.number;
+            if (isWarmUp()) {
+                this.network.learnRate = (float) (this.lr
+                        * Math.pow(batchIndex * 1.0f / burnIn, power));
+            }
+
+            int thw = network.config.maxFrames
+                    * network.config.latentHeight
+                    * network.config.latentWidth;
+            Tensor latent = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+            Tensor label = new Tensor(
+                    batchSize * trainingData.maxContext, 1, 1, 1, true);
+            Tensor t5Mask = new Tensor(
+                    batchSize, 1, 1, trainingData.maxContext, true);
+            Tensor attentionMask = new Tensor(
+                    batchSize, 1, 1, trainingData.maxContext, true);
+            Tensor trainingMask = new Tensor(
+                    batchSize, 1, 1, trainingData.maxContext, true);
+            Tensor captionDropMask = new Tensor(
+                    batchSize, 1, 1, 1, true);
+            ContextMaskKernel contextMaskKernel = new ContextMaskKernel(
+                    network.cudaManager);
+            Tensor time = new Tensor(batchSize, 1, 1, 1, true);
+            Tensor noise = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+            Tensor noisyLatent = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+            Tensor velocityTarget = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+
+            for (int i = 0; i < this.trainTime; i++) {
+                if (this.trainIndex >= this.minTrainTime) {
+                    break;
+                }
+                this.trainIndex = i + 1;
+                int[][] indexs = trainingData.shuffle();
+                this.network.RUN_MODEL = RunModel.TRAIN;
+
+                float trainLoss = 0.0f;
+                float loss100 = 0.0f;
+                int completedSteps = 0;
+                int lossWindowSteps = 0;
+
+                for (int it = 0; it < indexs.length; it++) {
+                    long start = System.nanoTime();
+                    if (Math.abs(this.currentError) <= this.error) {
+                        break;
+                    }
+
+                    RandomUtils.gaussianRandomLogitNormalNew(
+                            time, 0.0f, 1.0f);
+                    for (int b = 0; b < time.dataLength; b++) {
+                        time.data[b] = MiniSoraFlow.shiftTime(
+                                time.data[b], timestepShift);
+                    }
+                    time.hostToDevice();
+                    GPUOP.getInstance().cudaRandn(noise);
+
+                    int[] next = indexs[0];
+                    if (it < indexs.length - 1) {
+                        next = indexs[it + 1];
+                    }
+                    trainingData.loadData(indexs[it], next, latent, label,
+                            t5Mask, attentionMask, it);
+                    JCudaDriver.cuCtxSynchronize();
+
+                    Tensor context = t5.forward(label, t5Mask);
+
+                    GPUOP.getInstance().cudaRandom(captionDropMask);
+                    contextMaskKernel.fuseAttnMask(attentionMask,
+                            captionDropMask,
+                            trainingMask, trainingData.maxContext,
+                            captionDropProbability);
+
+                    icplan.latend_norm(latent, mean, std, thw);
+                    if (latentScalingFactor != 1.0f) {
+                        network.tensorOP.mul(latent, latentScalingFactor,
+                                latent);
+                    }
+                    flow.prepare(latent, noise, time, noisyLatent,
+                            velocityTarget);
+
+                    Tensor output = network.forward(noisyLatent, time,
+                            context, trainingMask);
+                    this.loss = network.loss(output, velocityTarget);
+                    this.lossDiff = network.lossDiff(output,
+                            velocityTarget);
+
+                    network.back(this.lossDiff);
+//                    network.clipGradNormFast(1.0f);
+                    network.update();
+                    JCudaDriver.cuCtxSynchronize();
+
+                    if (learnRateUpdate != LearnRateUpdate.CONSTANT) {
+                        updateLRDynamic(i * trainingData.count_it + it,
+                                this.trainTime * trainingData.count_it);
+                    }
+
+                    if (this.loss.isHasGPU()) {
+                        this.currentError = MatrixOperation.sum(
+                                this.loss.syncHost()) / this.batchSize;
+                    } else {
+                        this.currentError = MatrixOperation.sum(
+                                this.loss.data) / this.batchSize;
+                    }
+                    trainLoss += this.currentError;
+                    loss100 += this.currentError;
+                    completedSteps++;
+                    lossWindowSteps++;
+
+                    if ((it + 1) % 100 == 0) {
+                        String msg = "training[" + this.trainIndex + "]{"
+                                + (it + 1) + "/" + indexs.length
+                                + "} (lr:" + this.network.learnRate
+                                + ") train_loss:"
+                                + (loss100 / lossWindowSteps)
+                                + " [costTime:"
+                                + (System.nanoTime() - start) / 1e6
+                                + "ms.]";
+                        System.out.println(msg);
+                        loss100 = 0.0f;
+                        lossWindowSteps = 0;
+                    }
+                    this.batchIndex++;
+                }
+
+                if (weightCount > 0 && (i + 1) % weightCount == 0) {
+                    String saveModelPath = weightPath + (i + 1)
+                            + ".model";
+                    ModelUtils.saveModel(network, saveModelPath);
+                }
+                float epochLoss = completedSteps > 0
+                        ? trainLoss / completedSteps : 0.0f;
+                System.out.println("training[" + this.trainIndex
+                        + "] train loss:{" + epochLoss + "} ");
+            }
+            System.out.println("training finish. [" + this.trainIndex
+                    + "] finalError:" + this.currentError);
+        } catch (Exception e) {
+            throw new IllegalStateException("MiniSora training failed.", e);
+        }
+    }
+
     public void train_video_dit_ICPlan(LatendDataset trainingData,ICPlan icplan,String weightPath, Tensor mean, Tensor std, int weightCount) {
         // TODO Auto-generated method stub
         try {
@@ -17038,7 +17251,7 @@ public class MBSGDOptimizer extends Optimizer {
                         this.currentError = MatrixOperation.sum(this.loss.data) / this.batchSize;
                     }
                     
-                    if ((it + 1) % 5000 == 0) {
+                    if ((it + 1) % 10000 == 0) {
                         String save_model_path = weightPath + "/flux_sprint_b1_" + i + ".model";
                         ModelUtils.saveModel(network, save_model_path);
                     }
@@ -17065,7 +17278,147 @@ public class MBSGDOptimizer extends Optimizer {
             e.printStackTrace();
         }
     }
-    
+
+    public void train_Flux_Sprint_ICPlan_V_DINO_FORCING(Dinov2 repa, SDImageLoader dataLoader,
+            LatendDataset trainingData, ICPlan icplan, String weightPath, int weightCount) {
+        try {
+            OmegaDiT_DINO_FORCING network = (OmegaDiT_DINO_FORCING) this.network;
+
+            this.dataSize = trainingData.number;
+            if (isWarmUp()) {
+                this.network.learnRate = (float) (this.lr * Math.pow(batchIndex * 1.0f / burnIn, power));
+            }
+
+            Tensor latend = new Tensor(batchSize, trainingData.channel, trainingData.height, trainingData.width, true);
+            Tensor condInput = new Tensor(batchSize * trainingData.clipMaxTime, 1, 1, trainingData.clipEmbd, true);
+            Tensor img = new Tensor(batchSize, 3, dataLoader.img_h, dataLoader.img_w, true);
+            Tensor xt = new Tensor(batchSize, network.inChannel, network.height, network.width, true);
+            Tensor ut = new Tensor(batchSize, network.inChannel, network.height, network.width, true);
+            Tensor cfmUt = new Tensor(batchSize, network.inChannel, network.height, network.width, true);
+            Tensor t = new Tensor(batchSize, 1, 1, 1, true);
+            Tensor noise = new Tensor(batchSize, network.inChannel, network.height, network.width, true);
+
+            int dinoTokens = network.time;
+            Tensor zeroDinoCondition = new Tensor(batchSize * dinoTokens, 1, 1, 768, true);
+            Tensor mixedDinoCondition = new Tensor(batchSize * dinoTokens, 1, 1, 768, true);
+            Tensor teacherConditionMask = new Tensor(batchSize, 1, 1, 1, true);
+            zeroDinoCondition.clearGPU();
+
+            Tensor[] cs = RoPEKernel.getCosAndSin2D(network.time, network.hiddenSize, network.headNum);
+            Tensor cos = cs[0];
+            Tensor sin = cs[1];
+
+            for (int i = 0; i < this.trainTime; i++) {
+                if (this.trainIndex >= this.minTrainTime) {
+                    break;
+                }
+                this.trainIndex = i + 1;
+                int[][] indexs = dataLoader.shuffle();
+                this.network.RUN_MODEL = RunModel.TRAIN;
+
+                float trainLoss = 0.0f;
+                float loss100 = 0.0f;
+                float dinoLoss100 = 0.0f;
+                float cfmLoss100 = 0.0f;
+
+                for (int it = 0; it < indexs.length; it++) {
+                    long start = System.nanoTime();
+                    if (Math.abs(this.currentError) <= this.error) {
+                        break;
+                    }
+
+                    icplan.t_new(t, -0.8f, 0.8f);
+//                    icplan.t_new(t, 0.0f, 1.0f);
+                    GPUOP.getInstance().cudaRandn(noise);
+
+                    int[] next = indexs[0];
+                    if (it < indexs.length - 1) {
+                        next = indexs[it + 1];
+                    }
+                    trainingData.loadData(indexs[it], next, latend, condInput, it);
+                    dataLoader.loadData(indexs[it], next, img, it);
+
+                    icplan.compute_xt(t, noise, latend, xt);
+                    icplan.compute_ut(t, noise, latend, ut);
+
+                    // The frozen teacher is evaluated once and reused as both the alignment target
+                    // and the occasional ground-truth self-condition.
+                    Tensor dinoTarget = repa.forward_features(img);
+
+                    // Pass 1: zero-conditioned representation look-ahead. No backward call is made,
+                    // and its output is copied before Pass 2 overwrites the module buffers.
+                    Tensor predictedDinoCondition = network.forwardDinoForcingLookahead(xt, t, condInput, zeroDinoCondition, cos, sin);
+
+                    // Official DINO Forcing replaces the prediction independently for 5% of
+                    // samples. The independent 10% zeroing is applied inside DF.
+                    GPUOP.getInstance().cudaRandom(teacherConditionMask);
+                    network.dfMain.mixTeacherCondition(predictedDinoCondition, dinoTarget,
+                            teacherConditionMask, mixedDinoCondition, 0.05f);
+
+                    // Pass 2: the only pass that participates in backpropagation.
+                    Tensor output = network.forwardDinoForcing(xt, t, condInput,
+                            mixedDinoCondition, cos, sin);
+
+                    this.loss = network.loss(output, ut);
+                    this.lossDiff = network.lossDiff(output, ut);
+
+                    network.tensorOP.roll(ut, cfmUt, 1, 0);
+                    Tensor cfmLoss = repa.cfm_loss(output, cfmUt);
+                    Tensor cfmDelta = repa.cfm_loss_back(output, cfmUt);
+                    network.tensorOP.mul(cfmDelta, -0.05f, cfmDelta);
+                    network.tensorOP.add(lossDiff, cfmDelta, lossDiff);
+
+                    Tensor dinoLoss = repa.projection_z_loss(network.dfMain.getZ(), dinoTarget);
+                    Tensor dinoDiff = repa.projection_loss_back(network.dfMain.getZ());
+                    network.tensorOP.mul(dinoDiff, 0.5f, dinoDiff);
+                    network.dfMain.setZGrad(dinoDiff);
+
+                    network.back(lossDiff, cos, sin);
+                    network.update();
+                    JCudaDriver.cuCtxSynchronize();
+
+                    if (learnRateUpdate != LearnRateUpdate.CONSTANT) {
+                        updateLRDynamic(i * trainingData.count_it + it, this.trainTime * trainingData.count_it);
+                    }
+
+                    float mseLoss = MatrixOperation.sum(this.loss.syncHost()) / this.batchSize;
+                    float dinoLossMean = MatrixOperation.sum(dinoLoss.syncHost()) / dinoLoss.dataLength * 0.5f;
+                    float cfmLossMean = MatrixOperation.sum(cfmLoss.syncHost()) / this.batchSize * -0.05f;
+                    this.currentError = mseLoss;
+                    trainLoss += mseLoss;
+                    loss100 += mseLoss;
+                    dinoLoss100 += dinoLossMean;
+                    cfmLoss100 += cfmLossMean;
+
+                    if ((it + 1) % 100 == 0) {
+                        String msg = "training[" + this.trainIndex + "]{" + (it + 1) + "/" + indexs.length
+                                + "} (lr:" + this.network.learnRate + ") train_loss:" + loss100 / 100
+                                + " dino_forcing_loss:" + dinoLoss100 / 100
+                                + " cfm_loss:" + cfmLoss100 / 100
+                                + " [costTime:" + (System.nanoTime() - start) / 1e6 + "ms.]";
+                        System.out.println(msg);
+                        loss100 = 0.0f;
+                        dinoLoss100 = 0.0f;
+                        cfmLoss100 = 0.0f;
+                    }
+
+                    if ((it + 1) % 10000 == 0) {
+                        ModelUtils.saveModel(network, weightPath + "/flux_sprint_b1_dino_forcing_" + i + "_" + (it + 1) + ".model");
+                    }
+                    this.batchIndex++;
+                }
+
+                if (i % weightCount == 0) {
+                    ModelUtils.saveModel(network, weightPath + "/flux_sprint_b1_dino_forcing_" + i + ".model");
+                }
+                System.out.println("training[" + this.trainIndex + "] train loss:{" + trainLoss / indexs.length + "} ");
+            }
+            System.out.println("training finish. [" + this.trainIndex + "] finalError:" + this.currentError);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
     public void train_Flux_Sprint_ICPlan_V(ClipTextModel clip, Dinov2 repa, SDImageLoader dataLoader,LatendDataset trainingData,ICPlan icplan,String weightPath, int weightCount) {
         // TODO Auto-generated method stub
         try {
@@ -17183,7 +17536,7 @@ public class MBSGDOptimizer extends Optimizer {
                     /**
                      * update
                      */
-                    network.clipGradNormFast(1.0f);
+                    //network.clipGradNormFast(1.0f);
                     network.update();
                     JCudaDriver.cuCtxSynchronize();
                     
@@ -17226,7 +17579,7 @@ public class MBSGDOptimizer extends Optimizer {
                          total_cfm_loss.clearGPU();
                     }
                     
-                    if ((it + 1) % 2000 == 0) {
+                    if ((it + 1) % 10000 == 0) {
                         String save_model_path = weightPath + "/flux_sprint_b1_" + i + ".model";
                         ModelUtils.saveModel(network, save_model_path);
                     }
