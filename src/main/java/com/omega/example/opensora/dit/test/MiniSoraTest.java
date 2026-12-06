@@ -304,6 +304,8 @@ public class MiniSoraTest {
                     + outputPath);
         }
 
+        long seed = 123;
+        
         int batchSize = 1;
         int maxContext = 128;
         int textDim = 1024;
@@ -413,7 +415,7 @@ public class MiniSoraTest {
                     context, contextOutput.shape(), true);
             contextOutput.copyGPU(context);
 
-            GPUOP.getInstance().cudaRandn(latent);
+            GPUOP.getInstance().cudaRandn(latent, seed + promptIndex);
             sampleMiniSoraEulerCfg(dit, latent, time, context,
                     attentionMask, nullContext, nullAttentionMask,
                     sampleSteps, cfgScale, timestepShift);
