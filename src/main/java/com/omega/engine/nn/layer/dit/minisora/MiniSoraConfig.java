@@ -74,6 +74,12 @@ public final class MiniSoraConfig {
                 1024, textTokens, 4.0f, 10000.0f);
     }
 
+    /** LTX-Video latent layout for 49-frame 256x256 clips: [128,7,8,8]. */
+    public static MiniSoraConfig ltxBase49(int textTokens) {
+        return new MiniSoraConfig(128, 8, 8, 7, 1, 768, 2, 12, 12,
+                1024, textTokens, 4.0f, 10000.0f);
+    }
+
     private static MiniSoraConfig standard(int dim, int depth, int heads, int textTokens) {
         return new MiniSoraConfig(48, 16, 16, 9, 2, dim, 2, depth, heads,
                 1024, textTokens, 4.0f, 10000.0f);

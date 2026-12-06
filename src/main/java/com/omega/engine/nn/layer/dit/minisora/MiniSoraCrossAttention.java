@@ -371,8 +371,8 @@ public class MiniSoraCrossAttention extends Layer {
 
     public void loadModel(RandomAccessFile stream) throws IOException {
         if (qkNormEnabled) {
-            qNorm.loadModel(stream, heads, queryTokens, headDim, BNType.fully_bn);
-            kNorm.loadModel(stream, heads, keyTokens, headDim, BNType.fully_bn);
+        	qNorm.loadModel(stream, 1, 1, headDim, BNType.fully_bn);
+        	kNorm.loadModel(stream, 1, 1, headDim, BNType.fully_bn);
         }
         qLinerLayer.loadModel(stream); kLinerLayer.loadModel(stream);
         vLinerLayer.loadModel(stream); oLinerLayer.loadModel(stream);

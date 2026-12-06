@@ -78,6 +78,20 @@ public class VideoReaderExample {
 	
 	
 	public static void loadVideo2Tensor(String videoPath, int maxFrames, int targetHeight, int targetWidth, Tensor input, int index) {
+		loadVideo2Tensor(videoPath, maxFrames, targetHeight, targetWidth,
+				input, index, false);
+	}
+
+	/** Prepared MiniSora clips already have the desired FPS and frame count. */
+	public static void loadSourceVideo2Tensor(String videoPath, int maxFrames,
+			int targetHeight, int targetWidth, Tensor input, int index) {
+		loadVideo2Tensor(videoPath, maxFrames, targetHeight, targetWidth,
+				input, index, true);
+	}
+
+	private static void loadVideo2Tensor(String videoPath, int maxFrames,
+			int targetHeight, int targetWidth, Tensor input, int index,
+			boolean preserveSourceFrames) {
 		
 		VideoReader reader = new VideoReader(videoPath, 10);
 		
@@ -96,7 +110,14 @@ public class VideoReaderExample {
             // 3. 使用新方法顺序读取所有帧（按30FPS采样）
 //            System.out.println("开始读取帧（按30FPS采样）...");
 
-            List<BufferedImage> frames = reader.readAllFramesByFPS(maxFrames);
+            List<BufferedImage> frames = preserveSourceFrames
+                    ? reader.readSourceFrames(maxFrames)
+                    : reader.readAllFramesByFPS(maxFrames);
+            if (preserveSourceFrames && frames.size() != maxFrames) {
+                throw new IOException("Prepared MiniSora clip has "
+                        + frames.size() + " frames, expected " + maxFrames
+                        + ": " + videoPath);
+            }
             
             // 当前视频尺寸与目标尺寸一致时直接复用原始帧，避免逐帧 resize/deepCopy。
             List<BufferedImage> resizedFrames = frames;
@@ -126,8 +147,17 @@ public class VideoReaderExample {
             }
 
 		} catch (Exception e) {
-			// TODO: handle exception
+			if (preserveSourceFrames) {
+				throw new IllegalStateException("Unable to load MiniSora clip: "
+						+ videoPath, e);
+			}
 			e.printStackTrace();
+		} finally {
+			try {
+				reader.close();
+			} catch (Exception e) {
+				e.printStackTrace();
+			}
 		}
 
 	}

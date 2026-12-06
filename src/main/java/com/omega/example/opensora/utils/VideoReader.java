@@ -172,6 +172,25 @@ public class VideoReader {
         return frames;
     }
 
+    /** Read consecutive source frames without changing the prepared frame rate. */
+    public java.util.List<BufferedImage> readSourceFrames(int maxFrames)
+            throws FrameGrabber.Exception {
+        if (grabber == null) {
+            throw new IllegalStateException("Video is not open.");
+        }
+        if (maxFrames <= 0) {
+            throw new IllegalArgumentException("maxFrames must be positive.");
+        }
+        grabber.setTimestamp(0);
+        java.util.List<BufferedImage> frames = new java.util.ArrayList<>();
+        Frame frame;
+        while (frames.size() < maxFrames
+                && (frame = grabber.grabImage()) != null) {
+            frames.add(deepCopy(frameConverter.convert(frame)));
+        }
+        return frames;
+    }
+
     /**
      * 创建 BufferedImage 的深拷贝（转换为 RGB）
      * 这很重要，因为 Java2DFrameConverter 可能重用内部缓冲区

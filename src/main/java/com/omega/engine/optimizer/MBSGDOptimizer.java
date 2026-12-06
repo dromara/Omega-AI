@@ -16462,6 +16462,207 @@ public class MBSGDOptimizer extends Optimizer {
         }
     }
 
+    public void train_mini_sora_flow(T5Encoder t5,
+            MiniSoraDataset trainingData, MiniSoraFlow flow, ICPlan icplan,
+            String weightPath, Tensor mean, Tensor std,
+            float latentScalingFactor, float timestepShift,
+            float captionDropProbability, int weightCount, int completedEpochs) {
+        try {
+            MiniSora network = (MiniSora) this.network;
+            if (completedEpochs < 0 || completedEpochs >= this.trainTime) {
+                throw new IllegalArgumentException("Invalid completed MiniSora epochs.");
+            }
+
+            int latentChannels = network.config.inChannels
+                    * network.config.maxFrames;
+            if (trainingData.channel != latentChannels
+                    || trainingData.height != network.config.latentHeight
+                    || trainingData.width != network.config.latentWidth) {
+                throw new IllegalArgumentException(
+                        "MiniSora latent dataset shape must be ["
+                        + latentChannels + ","
+                        + network.config.latentHeight + ","
+                        + network.config.latentWidth + "].");
+            }
+            if (trainingData.maxContext != network.config.textTokens) {
+                throw new IllegalArgumentException(
+                        "MiniSora text token count must be "
+                        + network.config.textTokens + ".");
+            }
+            if (mean.dataLength != network.config.inChannels
+                    || std.dataLength != network.config.inChannels) {
+                throw new IllegalArgumentException(
+                        "MiniSora latent mean/std must contain "
+                        + network.config.inChannels + " values.");
+            }
+            if (timestepShift <= 0.0f) {
+                throw new IllegalArgumentException(
+                        "MiniSora timestep shift must be positive.");
+            }
+            if (!Float.isFinite(latentScalingFactor)
+                    || latentScalingFactor <= 0.0f) {
+                throw new IllegalArgumentException(
+                        "LTX VAE scaling factor must be positive.");
+            }
+            if (captionDropProbability < 0.0f
+                    || captionDropProbability > 1.0f) {
+                throw new IllegalArgumentException(
+                        "MiniSora caption drop probability must be in [0,1].");
+            }
+
+            this.dataSize = trainingData.number;
+            if (isWarmUp()) {
+                this.network.learnRate = (float) (this.lr
+                        * Math.pow(batchIndex * 1.0f / burnIn, power));
+            }
+
+            int thw = network.config.maxFrames
+                    * network.config.latentHeight
+                    * network.config.latentWidth;
+            Tensor latent = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+            Tensor label = new Tensor(
+                    batchSize * trainingData.maxContext, 1, 1, 1, true);
+            Tensor t5Mask = new Tensor(
+                    batchSize, 1, 1, trainingData.maxContext, true);
+            Tensor attentionMask = new Tensor(
+                    batchSize, 1, 1, trainingData.maxContext, true);
+            Tensor trainingMask = new Tensor(
+                    batchSize, 1, 1, trainingData.maxContext, true);
+            Tensor captionDropMask = new Tensor(
+                    batchSize, 1, 1, 1, true);
+            ContextMaskKernel contextMaskKernel = new ContextMaskKernel(
+                    network.cudaManager);
+            Tensor time = new Tensor(batchSize, 1, 1, 1, true);
+            Tensor noise = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+            Tensor noisyLatent = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+            Tensor velocityTarget = new Tensor(batchSize, latentChannels,
+                    network.config.latentHeight,
+                    network.config.latentWidth, true);
+
+            this.trainIndex = completedEpochs;
+            if (completedEpochs > 0 && learnRateUpdate != LearnRateUpdate.CONSTANT) {
+                updateLRDynamic(completedEpochs * trainingData.count_it,
+                        this.trainTime * trainingData.count_it);
+            }
+            for (int i = completedEpochs; i < this.trainTime; i++) {
+                if (this.trainIndex >= this.minTrainTime) {
+                    break;
+                }
+                this.trainIndex = i + 1;
+                int[][] indexs = trainingData.shuffle();
+                this.network.RUN_MODEL = RunModel.TRAIN;
+
+                float trainLoss = 0.0f;
+                float loss100 = 0.0f;
+                int completedSteps = 0;
+                int lossWindowSteps = 0;
+
+                for (int it = 0; it < indexs.length; it++) {
+                    long start = System.nanoTime();
+                    if (Math.abs(this.currentError) <= this.error) {
+                        break;
+                    }
+
+                    RandomUtils.gaussianRandomLogitNormalNew(
+                            time, 0.0f, 1.0f);
+                    for (int b = 0; b < time.dataLength; b++) {
+                        time.data[b] = MiniSoraFlow.shiftTime(
+                                time.data[b], timestepShift);
+                    }
+                    time.hostToDevice();
+                    GPUOP.getInstance().cudaRandn(noise);
+
+                    int[] next = indexs[0];
+                    if (it < indexs.length - 1) {
+                        next = indexs[it + 1];
+                    }
+                    trainingData.loadData(indexs[it], next, latent, label,
+                            t5Mask, attentionMask, it);
+                    JCudaDriver.cuCtxSynchronize();
+
+                    Tensor context = t5.forward(label, t5Mask);
+
+                    GPUOP.getInstance().cudaRandom(captionDropMask);
+                    contextMaskKernel.fuseAttnMask(attentionMask,
+                            captionDropMask,
+                            trainingMask, trainingData.maxContext,
+                            captionDropProbability);
+
+                    icplan.latend_norm(latent, mean, std, thw);
+                    if (latentScalingFactor != 1.0f) {
+                        network.tensorOP.mul(latent, latentScalingFactor,
+                                latent);
+                    }
+                    flow.prepare(latent, noise, time, noisyLatent,
+                            velocityTarget);
+
+                    Tensor output = network.forward(noisyLatent, time,
+                            context, trainingMask);
+                    this.loss = network.loss(output, velocityTarget);
+                    this.lossDiff = network.lossDiff(output,
+                            velocityTarget);
+
+                    network.back(this.lossDiff);
+//                    network.clipGradNormFast(1.0f);
+                    network.update();
+                    JCudaDriver.cuCtxSynchronize();
+
+                    if (learnRateUpdate != LearnRateUpdate.CONSTANT) {
+                        updateLRDynamic(i * trainingData.count_it + it,
+                                this.trainTime * trainingData.count_it);
+                    }
+
+                    if (this.loss.isHasGPU()) {
+                        this.currentError = MatrixOperation.sum(
+                                this.loss.syncHost()) / this.batchSize;
+                    } else {
+                        this.currentError = MatrixOperation.sum(
+                                this.loss.data) / this.batchSize;
+                    }
+                    trainLoss += this.currentError;
+                    loss100 += this.currentError;
+                    completedSteps++;
+                    lossWindowSteps++;
+
+                    if ((it + 1) % 100 == 0) {
+                        String msg = "training[" + this.trainIndex + "]{"
+                                + (it + 1) + "/" + indexs.length
+                                + "} (lr:" + this.network.learnRate
+                                + ") train_loss:"
+                                + (loss100 / lossWindowSteps)
+                                + " [costTime:"
+                                + (System.nanoTime() - start) / 1e6
+                                + "ms.]";
+                        System.out.println(msg);
+                        loss100 = 0.0f;
+                        lossWindowSteps = 0;
+                    }
+                    this.batchIndex++;
+                }
+
+                if (weightCount > 0 && (i + 1) % weightCount == 0) {
+                    String saveModelPath = weightPath + (i + 1)
+                            + ".model";
+                    ModelUtils.saveModel(network, saveModelPath);
+                }
+                float epochLoss = completedSteps > 0
+                        ? trainLoss / completedSteps : 0.0f;
+                System.out.println("training[" + this.trainIndex
+                        + "] train loss:{" + epochLoss + "} ");
+            }
+            System.out.println("training finish. [" + this.trainIndex
+                    + "] finalError:" + this.currentError);
+        } catch (Exception e) {
+            throw new IllegalStateException("MiniSora training failed.", e);
+        }
+    }
+    
     public void train_video_dit_ICPlan(LatendDataset trainingData,ICPlan icplan,String weightPath, Tensor mean, Tensor std, int weightCount) {
         // TODO Auto-generated method stub
         try {

@@ -5,9 +5,14 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import com.omega.common.utils.ImageUtils;
 import com.omega.common.utils.MatrixOperation;
@@ -40,16 +45,17 @@ public class MiniSoraTest {
     private static final float MASKED_ATTENTION_VALUE = -3.4028e+38f;
 
     /**
-     * Encode the prepared 48-frame MiniDance clips with the LTX-Video 0.9
+     * Encode the prepared 49-frame MiniDance clips with the LTX-Video 0.9
      * VAE. Latents are written in metadata order as contiguous float32 data.
-     * The resulting logical layout is [N,128,6,8,8], stored in Omega's
-     * flattened [N,768,8,8] representation.
+     * The resulting logical layout is [N,128,7,8,8], stored in Omega's
+     * flattened [N,896,8,8] representation.
      */
     public static void createMiniSoraVideoLatendByJson() throws Exception {
         String datasetPath =
-                "/root/gpufree-data/minidance_scenery_256_f48_24fps";
+                "/root/gpufree-data/minidance_scenery_256_f49_24fps";
         String metadataPath = datasetPath + "/metadata_simple.jsonl";
-        String outputPath = datasetPath + "/minisora_latent.bin";
+        String outputPath = System.getProperty("omega.minisora.latentOutput",
+                datasetPath + "/minisora_latent.bin");
         String vaeModelPath = "/root/gpufree-data/ltx_vae.model";
 
         requireFile(metadataPath);
@@ -61,7 +67,7 @@ public class MiniSoraTest {
                     + metadataPath);
         }
 
-        int numFrames = 48;
+        int numFrames = 49;
         int height = 256;
         int width = 256;
         int patchSizeT = 1;
@@ -79,13 +85,22 @@ public class MiniSoraTest {
         vae.RUN_MODEL = RunModel.EVAL;
         ModelUtils.loadModel(vae, vaeModelPath);
 
-        int batchSize = 4;
+        int batchSize = Integer.getInteger("omega.minisora.encodeBatchSize", 4);
+        int loaderThreads = Integer.getInteger("omega.minisora.loaderThreads", 4);
+        if (batchSize <= 0 || loaderThreads <= 0) {
+            throw new IllegalArgumentException("Encoding batch and loader threads must be positive.");
+        }
         int inputChannels = 3 * numFrames;
         int totalBatches = (metadata.size() + batchSize - 1) / batchSize;
         Tensor input = null;
 
         File outputFile = new File(outputPath);
-        try (FileOutputStream writer = new FileOutputStream(outputFile)) {
+        File partialFile = new File(outputPath + ".partial");
+        if (outputFile.exists() || partialFile.exists()) {
+            throw new IOException("Refusing to overwrite existing latent output: " + outputPath);
+        }
+        ExecutorService loaders = Executors.newFixedThreadPool(loaderThreads);
+        try (FileOutputStream writer = new FileOutputStream(partialFile)) {
             for (int batch = 0; batch < totalBatches; batch++) {
                 long start = System.nanoTime();
                 int offset = batch * batchSize;
@@ -96,31 +111,41 @@ public class MiniSoraTest {
                             height, width, true);
                 }
 
+                List<Future<?>> pending = new ArrayList<Future<?>>(currentBatch);
+                final Tensor batchInput = input;
                 for (int index = 0; index < currentBatch; index++) {
-                    Map<String, Object> record = metadata.get(offset + index);
-                    Object pathValue = record.get("path");
-                    if (pathValue == null
-                            || pathValue.toString().trim().isEmpty()) {
-                        throw new IOException(
-                                "Missing video path at metadata index "
-                                + (offset + index));
-                    }
-                    File videoFile = new File(pathValue.toString());
-                    if (!videoFile.isAbsolute()) {
-                        videoFile = new File(datasetPath,
-                                pathValue.toString());
-                    }
-                    requireFile(videoFile.getAbsolutePath());
-                    VideoReaderExample.loadVideo2Tensor(
-                            videoFile.getAbsolutePath(), numFrames,
-                            height, width, input, index);
+                    final int slot = index;
+                    final int metadataIndex = offset + index;
+                    pending.add(loaders.submit(() -> {
+                        Map<String, Object> record = metadata.get(metadataIndex);
+                        Object pathValue = record.get("path");
+                        if (pathValue == null
+                                || pathValue.toString().trim().isEmpty()) {
+                            throw new IOException(
+                                    "Missing video path at metadata index "
+                                    + metadataIndex);
+                        }
+                        File videoFile = new File(pathValue.toString());
+                        if (!videoFile.isAbsolute()) {
+                            videoFile = new File(datasetPath,
+                                    pathValue.toString());
+                        }
+                        requireFile(videoFile.getAbsolutePath());
+                        VideoReaderExample.loadSourceVideo2Tensor(
+                                videoFile.getAbsolutePath(), numFrames,
+                                height, width, batchInput, slot);
+                        return null;
+                    }));
+                }
+                for (Future<?> pendingLoad : pending) {
+                    pendingLoad.get();
                 }
 
                 input.hostToDevice();
                 Tensor latent = vae.encode(input);
                 if (latent.number != currentBatch
                         || latent.channel != 128
-                        || latent.height != 6 * 8
+                        || latent.height != 7 * 8
                         || latent.width != 8) {
                     throw new IllegalStateException(
                             "Unexpected LTX latent shape: ["
@@ -135,38 +160,45 @@ public class MiniSoraTest {
                         + metadata.size() + " cost[" + costMs
                         + "ms] finish.");
             }
+            writer.getFD().sync();
+        } finally {
+            loaders.shutdownNow();
         }
 
-        long expectedBytes = (long) metadata.size() * 128L * 6L
+        long expectedBytes = (long) metadata.size() * 128L * 7L
                 * 8L * 8L * Float.BYTES;
-        if (outputFile.length() != expectedBytes) {
+        if (partialFile.length() != expectedBytes) {
             throw new IOException("MiniSora latent file size mismatch. "
                     + "expected=" + expectedBytes + ", actual="
-                    + outputFile.length());
+                    + partialFile.length());
         }
+        Files.move(partialFile.toPath(), outputFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE);
         System.out.println("create [" + metadata.size()
                 + "] MiniSora latents finish: " + outputPath);
     }
 
     /**
-     * Train MiniSora on pre-encoded 48-frame, 256x256 clips.
+     * Train MiniSora on pre-encoded 49-frame, 256x256 clips.
      *
-     * LTX latent layout: [B,128,6,8,8]. Omega tensors flatten C and T to
-     * [B,768,8,8]. Text is tokenized from metadata and passed through the
+     * LTX latent layout: [B,128,7,8,8]. Omega tensors flatten C and T to
+     * [B,896,8,8]. Text is tokenized from metadata and passed through the
      * frozen T5 encoder during every training batch.
      */
     public static void mini_sora_train() throws Exception {
-        String datasetPath ="/root/gpufree-data/minidance_scenery_256_f48_24fps";
-        String latentPath = datasetPath + "/minisora_latent.bin";
+        String datasetPath ="/root/gpufree-data/minidance_scenery_256_f49_24fps";
+        String latentPath = System.getProperty("omega.minisora.latentPath",
+                datasetPath + "/minisora_latent.bin");
         String metadataPath = datasetPath + "/metadata_simple.jsonl";
         String meanStdPath = "/root/gpufree-data/"
-                + "minidance_scenery_256_f48_24fps/"
+                + "minidance_scenery_256_f49_24fps/"
                 + "minisora_mean_std.bin";
         requireFile(latentPath);
         requireFile(metadataPath);
         requireFile(meanStdPath);
 
-        String modelPath = datasetPath + "/models";
+        String modelPath = System.getProperty("omega.minisora.modelDirectory",
+                datasetPath + "/models");
         File modelDirectory = new File(modelPath);
         if (!modelDirectory.exists() && !modelDirectory.mkdirs()) {
             throw new IOException("Unable to create model directory: "
@@ -174,7 +206,10 @@ public class MiniSoraTest {
         }
         String weightPath = modelPath + "/minisora_b_";
 
-        int batchSize = 16;
+        int batchSize = Integer.getInteger("omega.minisora.trainBatchSize", 16);
+        if (batchSize <= 0) {
+            throw new IllegalArgumentException("Training batch size must be positive.");
+        }
         int maxContext = 128;
         int t5EmbedDim = 1024;
 
@@ -193,7 +228,7 @@ public class MiniSoraTest {
 		String t5_model_path = "/root/gpufree-data/models/t5/t5_encoder.model";
 		com.omega.example.transformer.utils.ModelUtils.loadModel(t5, t5_model_path);
 
-        MiniSoraConfig config = MiniSoraConfig.ltxBase48(maxContext);
+        MiniSoraConfig config = MiniSoraConfig.ltxBase49(maxContext);
         int latentChannels = config.inChannels * config.maxFrames;
         MiniSoraDataset dataLoader = new MiniSoraDataset(
                 latentPath, metadataPath, "en", tokenizer, batchSize,
@@ -205,8 +240,18 @@ public class MiniSoraTest {
         dit.CUDNN_SDPA = true;
         dit.learnRate = 2e-4f;
 
-        // To resume training, load a checkpoint with the exact same config.
-        // ModelUtils.loadModel(dit, modelPath + "/minisora_b_1.model");
+        int completedEpochs = Integer.getInteger("omega.minisora.completedEpochs", 0);
+        String resumeCheckpoint = System.getProperty("omega.minisora.resumeCheckpoint");
+        if (completedEpochs > 0 && resumeCheckpoint == null) {
+            throw new IllegalArgumentException("Completed epochs require a resume checkpoint.");
+        }
+        if (resumeCheckpoint != null) {
+            requireFile(resumeCheckpoint);
+            ModelUtils.loadModel(dit, resumeCheckpoint);
+            System.out.println("Resume MiniSora weights: " + resumeCheckpoint
+                    + ", completed epochs=" + completedEpochs
+                    + "; optimizer moments reset.");
+        }
 
         Tensor mean = new Tensor(config.inChannels, 1, 1, 1, true);
         Tensor std = new Tensor(config.inChannels, 1, 1, 1, true);
@@ -218,14 +263,14 @@ public class MiniSoraTest {
         float ltxVaeScalingFactor = 1.0f;
         float timestepShift = 3.0f;
         float captionDropProbability = 0.1f;
-        int checkpointEveryEpochs = 1;
+        int checkpointEveryEpochs = Integer.getInteger("omega.minisora.checkpointEveryEpochs", 10);
         MBSGDOptimizer optimizer = new MBSGDOptimizer(
                 dit, 100, 0.00001f, batchSize,
                 LearnRateUpdate.NONE, false);
         optimizer.train_mini_sora_flow(
                 t5, dataLoader, flow, icplan, weightPath, mean, std,
                 ltxVaeScalingFactor, timestepShift, captionDropProbability,
-                checkpointEveryEpochs);
+                checkpointEveryEpochs, completedEpochs);
 
         String saveModelPath = modelPath + "/minisora_b.model";
         ModelUtils.saveModel(dit, saveModelPath);
@@ -240,14 +285,13 @@ public class MiniSoraTest {
      */
     public static void mini_sora_test() throws Exception {
         String datasetPath =
-                "/root/gpufree-data/minidance_scenery_256_f48_24fps";
-        String modelPath = datasetPath + "/models/minisora_b.model";
-        String outputPath = datasetPath + "/samples";
-        String meanStdPath = datasetPath + "/minisora_mean_std.bin";
-        String tokenizerPath = "/root/gpufree-data/models/t5/spiece.model";
-        String t5ModelPath =
-                "/root/gpufree-data/models/t5/t5_encoder.model";
-        String vaeModelPath = "/root/gpufree-data/ltx_vae.model";
+                "D:\\models\\minisora\\";
+        String modelPath = datasetPath + "minisora_b_20.model";
+        String outputPath = datasetPath + "samples";
+        String meanStdPath = datasetPath + "minisora_mean_std.bin";
+        String tokenizerPath = "D:\\models\\t5_L\\spiece.model";
+        String t5ModelPath = "D:\\models\\t5_L\\t5_encoder.model";
+        String vaeModelPath = "D:\\models\\ltx_vae\\ltx_vae.model";
 
         requireFile(modelPath);
         requireFile(meanStdPath);
@@ -263,12 +307,12 @@ public class MiniSoraTest {
         int batchSize = 1;
         int maxContext = 128;
         int textDim = 1024;
-        int numFrames = 48;
+        int numFrames = 49;
         int height = 256;
         int width = 256;
         int sampleSteps = 30;
         int outputFps = 24;
-        float cfgScale = 5.0f;
+        float cfgScale = 3.0f;
         float timestepShift = 3.0f;
         float latentScalingFactor = 1.0f;
 
@@ -281,7 +325,7 @@ public class MiniSoraTest {
         t5.RUN_MODEL = RunModel.EVAL;
         ModelUtils.loadModel(t5, t5ModelPath);
 
-        MiniSoraConfig config = MiniSoraConfig.ltxBase48(maxContext);
+        MiniSoraConfig config = MiniSoraConfig.ltxBase49(maxContext);
         MiniSora dit = new MiniSora(
                 LossType.MSE, UpdaterType.adamw, config);
         dit.CUDNN = true;
@@ -324,12 +368,32 @@ public class MiniSoraTest {
         Tensor latent = new Tensor(
                 batchSize, config.inChannels * config.maxFrames,
                 config.latentHeight, config.latentWidth, true);
+        // Temporal upsampling crops its first frame at each stage:
+        // Seven latent frames decode as 7 -> 13 -> 25 -> 49.
+        int decodedFrames = vae.decoder.oDepth;
+        int decodedHeight = vae.decoder.oHeight;
+        int decodedWidth = vae.decoder.oWidth;
+        if (vae.decoder.depth != config.maxFrames
+                || vae.decoder.channel != config.inChannels
+                || vae.decoder.height != config.latentHeight
+                || vae.decoder.width != config.latentWidth
+                || vae.decoder.oChannel != 3) {
+            throw new IllegalStateException(
+                    "MiniSora latent config does not match the LTX decoder.");
+        }
         Tensor video = new Tensor(
-                batchSize * numFrames, 3, height, width, true);
+                batchSize * decodedFrames, 3,
+                decodedHeight, decodedWidth, true);
+        System.out.println("LTX decode: latent frames=" + config.maxFrames
+                + ", output=" + decodedFrames + "x" + decodedHeight
+                + "x" + decodedWidth + ", fps=" + outputFps);
 
-        // The unconditional branch must use the empty prompt's own masks.
+        // Keep T5's valid EOS mask, but match training caption dropout:
+        // every MiniSora text token is replaced by the learned mask token.
         loadT5Prompt(tokenizer, "", maxContext, nullLabel,
                 nullT5Mask, nullAttentionMask);
+        java.util.Arrays.fill(nullAttentionMask.data, 0.0f);
+        nullAttentionMask.hostToDevice();
         Tensor nullOutput = t5.forward(nullLabel, nullT5Mask);
         Tensor nullContext = Tensor.createGPUTensor(
                 null, nullOutput.shape(), true);
@@ -360,18 +424,29 @@ public class MiniSoraTest {
             }
             icplan.latend_un_norm(latent, mean, std, thw);
             Tensor result = vae.decode(latent);
+            if (result.number != batchSize
+                    || result.channel != 3 * decodedFrames
+                    || result.height != decodedHeight
+                    || result.width != decodedWidth
+                    || result.dataLength != video.dataLength) {
+                throw new IllegalStateException(
+                        "Unexpected LTX decoded shape; refusing RGB reordering.");
+            }
             vae.tensorOP.permute(
                     result,
                     video,
-                    new int[] {batchSize, 3, numFrames, height, width},
-                    new int[] {batchSize, numFrames, 3, height, width},
+                    new int[] {batchSize, 3, decodedFrames,
+                            decodedHeight, decodedWidth},
+                    new int[] {batchSize, decodedFrames, 3,
+                            decodedHeight, decodedWidth},
                     new int[] {0, 2, 1, 3, 4});
             video.data = MatrixOperation.clampSelf(
                     video.syncHost(), -1.0f, 1.0f);
 
             String fileName = String.format(
                     "minisora_%02d.mp4", promptIndex + 1);
-            writeVideo(video, numFrames, height, width, outputFps,
+            writeVideo(video, decodedFrames, decodedHeight,
+                    decodedWidth, outputFps,
                     new File(outputDirectory, fileName).getAbsolutePath());
             System.out.println("sample [" + (promptIndex + 1) + "/"
                     + prompts.length + "] " + fileName + " <- " + prompt);
