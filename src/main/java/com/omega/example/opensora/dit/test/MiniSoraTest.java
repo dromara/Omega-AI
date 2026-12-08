@@ -286,7 +286,7 @@ public class MiniSoraTest {
     public static void mini_sora_test() throws Exception {
         String datasetPath =
                 "D:\\models\\minisora\\";
-        String modelPath = datasetPath + "minisora_b_20.model";
+        String modelPath = datasetPath + "minisora_b_100.model";
         String outputPath = datasetPath + "samples";
         String meanStdPath = datasetPath + "minisora_mean_std.bin";
         String tokenizerPath = "D:\\models\\t5_L\\spiece.model";
@@ -304,7 +304,7 @@ public class MiniSoraTest {
                     + outputPath);
         }
 
-        long seed = 123;
+//        long seed = 1;
         
         int batchSize = 1;
         int maxContext = 128;
@@ -312,9 +312,9 @@ public class MiniSoraTest {
         int numFrames = 49;
         int height = 256;
         int width = 256;
-        int sampleSteps = 30;
+        int sampleSteps = 50;
         int outputFps = 24;
-        float cfgScale = 3.0f;
+        float cfgScale = 5.0f;
         float timestepShift = 3.0f;
         float latentScalingFactor = 1.0f;
 
@@ -415,7 +415,7 @@ public class MiniSoraTest {
                     context, contextOutput.shape(), true);
             contextOutput.copyGPU(context);
 
-            GPUOP.getInstance().cudaRandn(latent, seed + promptIndex);
+            GPUOP.getInstance().cudaRandn(latent);
             sampleMiniSoraEulerCfg(dit, latent, time, context,
                     attentionMask, nullContext, nullAttentionMask,
                     sampleSteps, cfgScale, timestepShift);
