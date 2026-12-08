@@ -2080,7 +2080,7 @@ public class OmegaDiT2Test {
 		Tensor sin = cs[1];
 
 		network.RUN_MODEL = RunModel.EVAL;
-		String[] labels = new String[28];
+		String[] labels = new String[40];
 		labels[0] = "A cat";
 		labels[1] = "a vibrant anime mountain lands";
 		labels[2] = "a highly detailed anime landscape, big tree on the water, epic sky, golden grass, detailed";
@@ -2109,14 +2109,24 @@ public class OmegaDiT2Test {
 		labels[25] = "A cyberpunk panda is taking a walk on the street";
 		labels[26] = "Happy dreamy owl monster sitting on a tree branch, colorful glittering particles, forest background, detailed feathers.";
 		labels[27] = "One giant, sharp, metal square mirror in the center of the frame, four young people on the foreground, background sunny palm oil planation, tropical, realistic style, photography, nostalgic, green tone, mysterious, dreamy, bright color.";
-
+		labels[28] = "Impressionist oil painting of sailboats on a river under a bright cloudy sky.";
+		labels[29] = "A crystal train crossing a glass bridge over a glowing canyon, with paper lanterns and a crescent moon in mist.";
+		labels[30] = "An abstract interpretation of the Great Wall of China winds sinuously through a surreal mountainous landscape under a swirling, Van Gogh-inspired starry sky; the wall's bricks appear as glowing, geometric patterns while colorful mist drifts along its path.";
+		labels[31] = "An anime illustration of a girl standing in a shallow pool of water reflecting a sunset sky. She has long flowing silver hair and blue eyes, wearing an elegant white sundress that catches the wind.";
+		labels[32] = "A sunken ship lying on the ocean floor, with the large letters &quot;VAE&quot; clearly visible on the hull.";
+		labels[33] = "Lindsey Wixson stands confidently in a golden wheat field, donning a wide-brimmed straw hat, bold red sunglasses, and a vibrant red fur-trimmed top, accessorized with a sparkling diamond necklace, embodying summer elegance.";
+		labels[34] = "Riding the waves of freedom, a solitary figure finds serenity in the rhythmic dance of horse and sea, where the endless horizon whispers of boundless possibility.";
+		labels[35] = "Under the ocean's serene blue, coral-like lungs pulse with life, exhaling streams of light and bubbles that dance like miniature galaxies, defying the boundaries between biology and cosmic wonder.";
+		labels[32] = "Golden-brown French toast stacked neatly on a white plate, generously topped with sliced bananas, caramelized peanuts, and a drizzle of rich peanut butter sauce, dusted with powdered sugar, served at Cafe 222.";
+		labels[33] = "A luminous metropolis floats serenely beneath the translucent domes of colossal jellyfish, their bioluminescent bellies glowing with the warmth of an inverted urban skyline, drifting through the tranquil depths of an otherworldly ocean.";
+		labels[34] = "A lone astronaut drifts serenely beneath the surface of an ethereal ocean, suspended amidst a cascade of glowing, translucent threads that seem to weave the fabric of a dreamworld, while scattered fragments of light dance around like remnants of forgotten memories.";
+		labels[35] = "Black swallowtail butterfly perched gracefully on a vibrant yellow flower, its wings displaying intricate patterns of black, white, and blue against a blurred backdrop of green foliage and additional blooms.";
+		
 		long seed = 123;
 
-		for (int i = 0; i < 14; i++) {
+		for (int i = 0; i < 20; i++) {
 			loadLabel_offset(bpe, label, 0, maxContextLen, labels[i * batchSize + 0]);
 			loadLabel_offset(bpe, label, 1, maxContextLen, labels[i * batchSize + 1]);
-//			loadLabel_offset(bpe, label, 2, maxContextLen, labels[i * batchSize + 2]);
-//			loadLabel_offset(bpe, label, 3, maxContextLen, labels[i * batchSize + 3]);
 			condInput = clip.get_full_clip_prompt_embeds(label);
 
 			if (condInput_ynull == null) {
@@ -2130,7 +2140,7 @@ public class OmegaDiT2Test {
 				}
 			}
 
-			for (int it = 0; it < 5; it++) {
+			for (int it = 0; it < 6; it++) {
 
 				System.out.println("start create test images.");
 
