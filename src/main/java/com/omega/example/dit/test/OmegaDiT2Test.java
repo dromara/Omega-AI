@@ -178,8 +178,163 @@ public class OmegaDiT2Test {
 		String save_model_path = "/root/gpufree-data/models/omegaDiT2/fluxvae_sprint_b1.model";
 		ModelUtils.saveModel(dit, save_model_path);
 	}
-
+	
+	/**
+	 * omegadit-s 130m 256*256
+	 * @throws Exception
+	 */
 	public static void omega_sprint_b1_iddpm_train_flux2vae_v() throws Exception {
+		String dataPath = "/root/gpufree-data/2m/flux2vae_latend_256.bin";
+		String clipDataPath = "/root/gpufree-data/2m/flux_clip.bin";
+
+		int batchSize = 32;
+		int latendDim = 128;
+		int height = 16;
+		int width = 16;
+		int textEmbedDim = 768;
+		int maxContext = 77;
+
+		LatendDataset dataLoader = new LatendDataset(dataPath, clipDataPath, batchSize, latendDim, height, width,
+				maxContext, textEmbedDim, BinDataType.float32);
+
+		String labelPath = "/root/gpufree-data/2m/metadata.json";
+		String imgDirPath = "/root/gpufree-data/flux2_synthetic_224/images/";
+		boolean horizontalFilp = false;
+		int imgSize = 224;
+
+		float[] mean = new float[] { 0.485f, 0.456f, 0.406f };
+		float[] std = new float[] { 0.229f, 0.224f, 0.225f };
+		SDImageLoader dataLoader2 = new SDImageLoader(labelPath, imgDirPath, ".png", imgSize, imgSize, batchSize,
+				horizontalFilp, mean, std);
+
+		int dinov_patchSize = 14;
+		int dinov_hiddenSize = 768;
+		int dinov_headNum = 12;
+		int dinov_depth = 12;
+		int dinov_mlpRatio = 4;
+		Dinov2 dinov = new Dinov2(LossType.MSE, UpdaterType.adamw, 3, imgSize, imgSize, dinov_patchSize,
+				dinov_hiddenSize, dinov_headNum, dinov_depth, dinov_mlpRatio);
+		dinov.CUDNN = true;
+		dinov.RUN_MODEL = RunModel.EVAL;
+
+		String repa_model_path = "/root/gpufree-data/models/dionv2-14-b.model";
+		ModelUtils.loadModel(dinov, repa_model_path);
+
+		int ditHeadNum = 12;
+		int latendSize = 16;
+		int depth = 12;
+		int timeSteps = 1000;
+		int mlpRatio = 4;
+		int patchSize = 1;
+		int hiddenSize = 768;
+
+		float y_prob = 0.1f;
+		float token_drop = 0.0f;
+		float path_drop_prob = 0.05f;
+
+		boolean qkNorm = true;
+
+		OmegaDiT dit = new OmegaDiT(LossType.MSE, UpdaterType.adamw, latendDim, latendSize, latendSize, patchSize,
+				hiddenSize, ditHeadNum, depth, timeSteps, textEmbedDim, maxContext, mlpRatio, dinov_hiddenSize,
+				token_drop, path_drop_prob, y_prob, qkNorm);
+		dit.CUDNN = true;
+		dit.CUDNN_SDPA = true;
+		dit.learnRate = 2e-4f;
+
+		ICPlan icplan = new ICPlan(dit.tensorOP);
+
+//        String model_path = "D:\\models\\dit_txt_flux\\flux_sprint_b1_20.model";
+//        ModelUtils.loadModel(dit, model_path);
+
+		MBSGDOptimizer optimizer = new MBSGDOptimizer(dit, 60, 0.00001f, batchSize, LearnRateUpdate.NONE, false);
+
+		optimizer.train_Flux_Sprint_ICPlan_V(dinov, dataLoader2, dataLoader, icplan,
+				"/root/gpufree-data/models/omegadit_260m_256_clip/", 4);
+		String save_model_path = "/root/gpufree-data/models/omegadit_260m_256_clip/fluxvae_sprint_b1.model";
+		ModelUtils.saveModel(dit, save_model_path);
+	}
+
+	/**
+	 * omegadit-s 130m 512*512
+	 * @throws Exception
+	 */
+	public static void omega_sprint_b1_iddpm_train_flux2vae_v_512() throws Exception {
+//		String dataPath = "D:\\dataset\\amine\\dalle_flux2vae_latend_512.bin";
+		String dataPath = "/root/gpufree-data/2m/flux2vae_latend_512.bin";
+		String clipDataPath = "/root/gpufree-data/2m/full_clip.bin";
+
+		int batchSize = 5;
+		int latendDim = 128;
+		int height = 32;
+		int width = 32;
+		int textEmbedDim = 768;
+		int maxContext = 77;
+
+		LatendDataset dataLoader = new LatendDataset(dataPath, clipDataPath, batchSize, latendDim, height, width,
+				maxContext, textEmbedDim, BinDataType.float32);
+
+		String labelPath = "/root/gpufree-data/2m/metadata.json";
+		String imgDirPath = "/root/gpufree-data/2m/448/";
+		boolean horizontalFilp = false;
+		int imgSize = 448;
+
+		float[] mean = new float[] { 0.485f, 0.456f, 0.406f };
+		float[] std = new float[] { 0.229f, 0.224f, 0.225f };
+		SDImageLoader dataLoader2 = new SDImageLoader(labelPath, imgDirPath, ".png", imgSize, imgSize, batchSize,
+				horizontalFilp, mean, std);
+
+		int dinov_patchSize = 14;
+		int dinov_hiddenSize = 768;
+		int dinov_headNum = 12;
+		int dinov_depth = 12;
+		int dinov_mlpRatio = 4;
+		Dinov2 dinov = new Dinov2(LossType.MSE, UpdaterType.adamw, 3, imgSize, imgSize, dinov_patchSize,
+				dinov_hiddenSize, dinov_headNum, dinov_depth, dinov_mlpRatio);
+		dinov.CUDNN = true;
+		dinov.RUN_MODEL = RunModel.EVAL;
+
+		String repa_model_path = "/root/gpufree-data/models/dionv2-14-b-512.model";
+		ModelUtils.loadModel(dinov, repa_model_path);
+
+		int ditHeadNum = 12;
+		int latendSize = 32;
+		int depth = 12;
+		int timeSteps = 1000;
+		int mlpRatio = 4;
+		int patchSize = 1;
+		int hiddenSize = 768;
+
+		float y_prob = 0.1f;
+		float token_drop = 0.0f;
+		float path_drop_prob = 0.05f;
+
+		boolean qkNorm = true;
+
+		OmegaDiT dit = new OmegaDiT(LossType.MSE, UpdaterType.adamw, latendDim, latendSize, latendSize, patchSize,
+				hiddenSize, ditHeadNum, depth, timeSteps, textEmbedDim, maxContext, mlpRatio, dinov_hiddenSize,
+				token_drop, path_drop_prob, y_prob, qkNorm);
+		dit.CUDNN = true;
+		dit.CUDNN_SDPA = true;
+		dit.learnRate = 2e-4f;
+
+		ICPlan icplan = new ICPlan(dit.tensorOP);
+
+//        String model_path = "D:\\models\\dit_txt_flux\\flux_sprint_b1_1.model";
+//        ModelUtils.loadModel(dit, model_path);
+
+		MBSGDOptimizer optimizer = new MBSGDOptimizer(dit, 10, 0.00001f, batchSize, LearnRateUpdate.NONE, false);
+
+		optimizer.train_Flux_Sprint_ICPlan_V(dinov, dataLoader2, dataLoader, icplan,
+				"/root/gpufree-data/models/dit_clip_260/", 1);
+		String save_model_path = "/root/gpufree-data/models/dit_clip_260/fluxvae_sprint_b1.model";
+		ModelUtils.saveModel(dit, save_model_path);
+	}
+	
+	/**
+	 * omegadit-b 260m 256*256
+	 * @throws Exception
+	 */
+	public static void omega_sprint_b1_iddpm_train_flux2vae_v_260m() throws Exception {
 		String dataPath = "/root/gpufree-data/2m/flux2vae_latend_256.bin";
 		String clipDataPath = "/root/gpufree-data/2m/flux_clip.bin";
 
@@ -250,7 +405,11 @@ public class OmegaDiT2Test {
 		ModelUtils.saveModel(dit, save_model_path);
 	}
 
-	public static void omega_sprint_b1_iddpm_train_flux2vae_v_512() throws Exception {
+	/**
+	 * omegadit-b 260m 512*512
+	 * @throws Exception
+	 */
+	public static void omega_sprint_b1_iddpm_train_flux2vae_v_512_260m() throws Exception {
 //		String dataPath = "D:\\dataset\\amine\\dalle_flux2vae_latend_512.bin";
 		String dataPath = "/root/gpufree-data/2m/flux2vae_latend_512.bin";
 		String clipDataPath = "/root/gpufree-data/2m/full_clip.bin";
@@ -1901,8 +2060,7 @@ public class OmegaDiT2Test {
 
 		ICPlan icplan = new ICPlan(network.tensorOP, 50, 0);
 
-		String model_path = "D:\\models\\dit_txt_flux\\256\\fluxvae_sprint_b1.model";
-//        String model_path = "D:\\models\\dit_txt_flux\\server_v_models\\flux_sprint_b1_1_0.model";
+		String model_path = "D:\\models\\dit_clip_1\\flux_sprint_b1_512_base.model";
 		ModelUtils.loadModel(network, model_path);
 
 		Tensor label = new Tensor(batchSize * maxContextLen, 1, 1, 1, true);
@@ -1954,11 +2112,11 @@ public class OmegaDiT2Test {
 
 		long seed = 123;
 
-		for (int i = 0; i < 7; i++) {
+		for (int i = 0; i < 14; i++) {
 			loadLabel_offset(bpe, label, 0, maxContextLen, labels[i * batchSize + 0]);
 			loadLabel_offset(bpe, label, 1, maxContextLen, labels[i * batchSize + 1]);
-			loadLabel_offset(bpe, label, 2, maxContextLen, labels[i * batchSize + 2]);
-			loadLabel_offset(bpe, label, 3, maxContextLen, labels[i * batchSize + 3]);
+//			loadLabel_offset(bpe, label, 2, maxContextLen, labels[i * batchSize + 2]);
+//			loadLabel_offset(bpe, label, 3, maxContextLen, labels[i * batchSize + 3]);
 			condInput = clip.get_full_clip_prompt_embeds(label);
 
 			if (condInput_ynull == null) {
@@ -1988,12 +2146,12 @@ public class OmegaDiT2Test {
 
 				result.data = MatrixOperation.clampSelf(result.syncHost(), -1, 1);
 
-				showImgs("D:\\test\\dit_fluxvae\\flux_path_drop_sprint_512_3\\" + i + "_" + it, result, mean, std);
+				showImgs("D:\\test\\dit_fluxvae\\omega_path_drop_sprint_512\\" + i + "_" + it, result, mean, std);
 
 				System.out.println("finish create.");
 
 				sample = icplan.forward_with_path_drop_cfg_heun_step_v(network, noise2, t, condInput, condInput_ynull,
-						cos, sin, latend, eps, 2.2f);
+						cos, sin, latend, eps, 2.0f);
 
 				result = vae.decode(sample);
 
@@ -2001,7 +2159,7 @@ public class OmegaDiT2Test {
 
 				result.data = MatrixOperation.clampSelf(result.syncHost(), -1, 1);
 
-				showImgs("D:\\test\\dit_fluxvae\\flux_path_drop_sprint_512_3\\" + i + "_" + it + "_T", result, mean,
+				showImgs("D:\\test\\dit_fluxvae\\omega_path_drop_sprint_512\\" + i + "_" + it + "_T", result, mean,
 						std);
 
 				System.out.println("finish create.");
@@ -3144,43 +3302,19 @@ public class OmegaDiT2Test {
 	public static void main(String[] args) {
 
 		try {
-
-//        	test_flux_vae();
-
-//        	omega_sprint_b1_iddpm_train_flux2vae();
-
-//        	omega_sprint_b1_iddpm_train_flux2vae_512();
-
-//        	test_omega_sprint_path_drop_cfg_flux2vae();
-
-//        	omega_b1_iddpm_train_flux2vae();
-
-//        	test_omega_cfg_flux2vae();
-
-//        	omega_sprint_b1_iddpm_train_flux2vae_v();
-
-//        	omega_sprint_b1_iddpm_train_flux2vae_v_512();
-
-//        	omega_sprint_b1_clip_train_flux2vae_v();
-
-//        	test_omega_sprint_path_drop_cfg_flux2vae_v();
-
-//        	test_omega_sprint_path_drop_cfg_flux2vae_v_512();
-
-//        	test_omega_sprint_path_drop_cfg_flux2vae_v_512_fid();
-
-//        	test_omega_sprint_path_drop_cfg_flux2vae_512();
-
-//        	test_omega_t5_cfg_flux2vae_v();
-
-//        	omega_sprint_b1_t5_train_flux2vae_v();
-
-//        	omega_sprint_b1_t5_train_flux2vae_repa2_v();
-
-//        	omega_sprint_b1_iddpm_train_flux2vae_v_512_pd_dino_forcing();
-
-//        	omega_sprint_b1_t5_train_flux2vae_v_256();
-
+			
+//			/**
+//			 * omegadit-s 130m
+//			 */
+//			omega_sprint_b1_iddpm_train_flux2vae_v();
+//			omega_sprint_b1_iddpm_train_flux2vae_v_512();
+//			test_omega_sprint_path_drop_cfg_flux2vae_v_512();
+			
+//			/**
+//			 * omegadit-b 260m
+//			 */
+//			omega_sprint_b1_iddpm_train_flux2vae_v_260m();
+//			omega_sprint_b1_iddpm_train_flux2vae_v_512_260m();
 			test_omega_sprint_path_drop_cfg_flux2vae_v_512_260m();
 
 		} catch (Exception e) {
