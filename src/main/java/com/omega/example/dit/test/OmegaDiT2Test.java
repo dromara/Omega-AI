@@ -2060,7 +2060,7 @@ public class OmegaDiT2Test {
 
 		ICPlan icplan = new ICPlan(network.tensorOP, 50, 0);
 
-		String model_path = "D:\\models\\dit_clip_1\\flux_sprint_b1_512_base.model";
+		String model_path = "D:\\models\\dit_clip_1\\flux_sprint_b1_base.model";
 		ModelUtils.loadModel(network, model_path);
 
 		Tensor label = new Tensor(batchSize * maxContextLen, 1, 1, 1, true);
@@ -2117,10 +2117,10 @@ public class OmegaDiT2Test {
 		labels[33] = "Lindsey Wixson stands confidently in a golden wheat field, donning a wide-brimmed straw hat, bold red sunglasses, and a vibrant red fur-trimmed top, accessorized with a sparkling diamond necklace, embodying summer elegance.";
 		labels[34] = "Riding the waves of freedom, a solitary figure finds serenity in the rhythmic dance of horse and sea, where the endless horizon whispers of boundless possibility.";
 		labels[35] = "Under the ocean's serene blue, coral-like lungs pulse with life, exhaling streams of light and bubbles that dance like miniature galaxies, defying the boundaries between biology and cosmic wonder.";
-		labels[32] = "Golden-brown French toast stacked neatly on a white plate, generously topped with sliced bananas, caramelized peanuts, and a drizzle of rich peanut butter sauce, dusted with powdered sugar, served at Cafe 222.";
-		labels[33] = "A luminous metropolis floats serenely beneath the translucent domes of colossal jellyfish, their bioluminescent bellies glowing with the warmth of an inverted urban skyline, drifting through the tranquil depths of an otherworldly ocean.";
-		labels[34] = "A lone astronaut drifts serenely beneath the surface of an ethereal ocean, suspended amidst a cascade of glowing, translucent threads that seem to weave the fabric of a dreamworld, while scattered fragments of light dance around like remnants of forgotten memories.";
-		labels[35] = "Black swallowtail butterfly perched gracefully on a vibrant yellow flower, its wings displaying intricate patterns of black, white, and blue against a blurred backdrop of green foliage and additional blooms.";
+		labels[36] = "Golden-brown French toast stacked neatly on a white plate, generously topped with sliced bananas, caramelized peanuts, and a drizzle of rich peanut butter sauce, dusted with powdered sugar, served at Cafe 222.";
+		labels[37] = "A luminous metropolis floats serenely beneath the translucent domes of colossal jellyfish, their bioluminescent bellies glowing with the warmth of an inverted urban skyline, drifting through the tranquil depths of an otherworldly ocean.";
+		labels[38] = "A lone astronaut drifts serenely beneath the surface of an ethereal ocean, suspended amidst a cascade of glowing, translucent threads that seem to weave the fabric of a dreamworld, while scattered fragments of light dance around like remnants of forgotten memories.";
+		labels[39] = "Black swallowtail butterfly perched gracefully on a vibrant yellow flower, its wings displaying intricate patterns of black, white, and blue against a blurred backdrop of green foliage and additional blooms.";
 		
 		long seed = 123;
 
