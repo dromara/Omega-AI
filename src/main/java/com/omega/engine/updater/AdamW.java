@@ -21,6 +21,52 @@ import jcuda.runtime.cudaStream_t;
  * @author Administrator
  */
 public class AdamW extends Updater {
+    /** Checkpoint IO is opt-in; existing update paths are unchanged. */
+    public void saveState(java.io.RandomAccessFile out) throws java.io.IOException {
+        if (kernel == null) throw new java.io.IOException("AdamW has not performed an update.");
+        writeMoment(out, kernel.mw);
+        writeMoment(out, kernel.vw);
+        writeMoment(out, kernel.mb);
+        writeMoment(out, kernel.vb);
+    }
+
+    public void loadState(Layer layer, java.io.RandomAccessFile in) throws java.io.IOException {
+        if (kernel == null) {
+            Tensor w = layer.weight, b = layer.bias;
+            if (layer instanceof NormalizationLayer) {
+                w = ((NormalizationLayer) layer).gamma;
+                b = ((NormalizationLayer) layer).beta;
+            }
+            if (w == null) throw new java.io.IOException("Uninitialized AdamW parameter.");
+            kernel = b == null
+                    ? new AdamWKernel(w.dataLength, weight_decay, net.cudaManager)
+                    : new AdamWKernel(w.dataLength, b.dataLength, weight_decay, net.cudaManager);
+            kernel.setParams(params);
+            streamt = new cudaStream_t();
+            JCuda.cudaStreamCreate(streamt);
+            stream = new CUstream(streamt);
+        }
+        readMoment(in, kernel.mw);
+        readMoment(in, kernel.vw);
+        readMoment(in, kernel.mb);
+        readMoment(in, kernel.vb);
+    }
+
+    private static void writeMoment(java.io.RandomAccessFile out, Tensor tensor) throws java.io.IOException {
+        out.writeInt(tensor == null ? -1 : tensor.dataLength);
+        if (tensor != null) com.omega.engine.nn.network.utils.ModelUtils.saveParams(out, tensor);
+    }
+
+    private static void readMoment(java.io.RandomAccessFile in, Tensor tensor) throws java.io.IOException {
+        int length = in.readInt();
+        if (length != (tensor == null ? -1 : tensor.dataLength))
+            throw new java.io.IOException("AdamW moment shape mismatch.");
+        if (tensor != null) {
+            if (tensor.data == null) tensor.data = new float[tensor.dataLength];
+            com.omega.engine.nn.network.utils.ModelUtils.loadParams(in, tensor);
+        }
+    }
+
     private AdamWKernel kernel;
     private CUstream stream;
     private cudaStream_t streamt;

@@ -114,13 +114,7 @@ public class MiniSoraDataset {
             Tensor attentionMask) {
         int pad = tokenizer.pad();
         for (int batch = 0; batch < index.length; batch++) {
-            Object value = metadata.get(index[batch]).get(labelKey);
-            if (value == null) {
-                throw new IllegalArgumentException(
-                        "Missing text field '" + labelKey
-                        + "' at metadata index " + index[batch]);
-            }
-            int[] ids = tokenizer.encodeInt(value.toString(), maxContext);
+            int[] ids = encodeCaption(index[batch]);
             for (int token = 0; token < maxContext; token++) {
                 int offset = batch * maxContext + token;
                 int id = token < ids.length ? ids[token] : pad;
@@ -134,6 +128,16 @@ public class MiniSoraDataset {
                 }
             }
         }
+    }
+
+    /** Allows a separate SFT dataset to drop captions before frozen T5 encoding. */
+    protected int[] encodeCaption(int metadataIndex) {
+        Object value = metadata.get(metadataIndex).get(labelKey);
+        if (value == null) {
+            throw new IllegalArgumentException("Missing text field '" + labelKey
+                    + "' at metadata index " + metadataIndex);
+        }
+        return tokenizer.encodeInt(value.toString(), maxContext);
     }
 
     private void uploadText(Tensor label, Tensor mask,

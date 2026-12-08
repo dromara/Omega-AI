@@ -180,6 +180,13 @@ public class Conv3DCudnnKernel extends Conv3DBaseKernel {
             getForwardWorkSpace();
             return;
         }
+        // Frozen VAE encoding never needs backward algorithm discovery. Keep
+        // this opt-in process flag separate from RUN_MODEL (which can change).
+        if (Boolean.getBoolean("omega.cudnn.conv3d.forwardOnly")) {
+            fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
+            getForwardWorkSpace();
+            return;
+        }
         fw_algo = getForwardAlgorithm(convAlgorithm, xDesc, kernelDesc, convDesc, yDesc);
         bkf_algo = getBKFGO(xDesc, yDesc, kernelDesc, convDesc);
         bkd_algo = getBKDGO(convDims, xDesc, yDesc, kernelDesc, convDesc);
