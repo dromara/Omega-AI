@@ -32,6 +32,10 @@ public class EMAKernel extends CUDAKernel {
     private int[] sizes;
     private long[] blockOffsets;
     private int tensorCapacity;
+    private int preparedCount;
+    private long preparedBlocks;
+    private boolean metadataValid;
+    private long metadataUploads;
 
     public EMAKernel(CUDAManager cudaManager) {
         super(cudaManager);
@@ -52,14 +56,31 @@ public class EMAKernel extends CUDAKernel {
         int tensorCount = emaParams.size();
         ensureCapacity(tensorCount);
 
-        long totalBlocks = prepare(emaParams, modelParams);
+        boolean changed = !metadataValid || preparedCount != tensorCount;
+        for (int i = 0; !changed && i < tensorCount; i++) {
+            Tensor e = emaParams.get(i), m = modelParams.get(i);
+            changed = e == null || m == null || !e.isHasGPU() || !m.isHasGPU() || sizes[i] != e.dataLength
+                    || sizes[i] != m.dataLength
+                    || !emaPtrs[i].equals(e.getGpuData())
+                    || !modelPtrs[i].equals(m.getGpuData());
+        }
+        long totalBlocks = changed ? prepare(emaParams, modelParams) : preparedBlocks;
         if (totalBlocks == 0L) {
             return;
         }
 
-        uploadMetadata(tensorCount);
+        if (changed) {
+            uploadMetadata(tensorCount);
+            preparedCount = tensorCount;
+            preparedBlocks = totalBlocks;
+            metadataValid = true;
+            metadataUploads++;
+        }
         launch(tensorCount, totalBlocks, decay);
     }
+
+    /** Diagnostic counter: unchanged pointer/length lists upload only once. */
+    public long getMetadataUploads() { return metadataUploads; }
 
     private long prepare(List<Tensor> emaParams, List<Tensor> modelParams) {
         long totalBlocks = 0L;
@@ -171,6 +192,7 @@ public class EMAKernel extends CUDAKernel {
     }
 
     private void freeMetadata() {
+        metadataValid = false;
         if (dEmaPtrs != null) {
             JCuda.cudaFree(dEmaPtrs);
         }

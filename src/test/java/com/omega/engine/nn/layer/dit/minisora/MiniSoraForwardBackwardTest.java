@@ -1,5 +1,9 @@
 package com.omega.engine.nn.layer.dit.minisora;
 
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import com.omega.common.utils.RandomUtils;
 import com.omega.engine.gpu.CUDAMemoryManager;
 import com.omega.engine.gpu.CUDAModules;
@@ -85,6 +89,42 @@ public class MiniSoraForwardBackwardTest {
             Tensor imageOutputAgain = model.forward(latent, time, context, mask);
             assertShape(imageOutputAgain, 1, 2, 4, 4);
             assertFinite(imageOutputAgain, "image output after video batch");
+            // Load into a fresh model before any forward. Previously the Q/K
+            // norm loader consumed heads*tokens*headDim floats instead of
+            // headDim, shifting every later parameter and eventually EOF'ing.
+            float[] beforeSave = imageOutputAgain.syncHost().clone();
+            Path checkpoint = Files.createTempFile("minisora-roundtrip-", ".model");
+            try {
+                try (RandomAccessFile stream = new RandomAccessFile(
+                        checkpoint.toFile(), "rw")) {
+                    model.saveModel(stream);
+                }
+                MiniSora restored = new MiniSora(
+                        LossType.MSE, UpdaterType.adamw, config);
+                restored.CUDNN = true;
+                restored.CUDNN_SDPA = false;
+                restored.RUN_MODEL = RunModel.EVAL;
+                try (RandomAccessFile stream = new RandomAccessFile(
+                        checkpoint.toFile(), "r")) {
+                    restored.loadModel(stream);
+                    if (stream.getFilePointer() != stream.length()) {
+                        throw new AssertionError("Checkpoint was not consumed exactly.");
+                    }
+                }
+                int headDim = config.hiddenSize / config.heads;
+                if (restored.main.blocks.get(0).attention.qNorm.gamma.dataLength
+                        != headDim
+                        || restored.main.textBlocks.get(0).attention.kNorm.gamma.dataLength
+                        != headDim) {
+                    throw new AssertionError("Q/K norm gamma must have headDim entries.");
+                }
+                assertArrayClose(beforeSave,
+                        restored.forward(latent, time, context, mask).syncHost(),
+                        2.0e-5f, "checkpoint inference roundtrip");
+                System.out.println("MiniSora fresh-model checkpoint roundtrip passed.");
+            } finally {
+                Files.deleteIfExists(checkpoint);
+            }
             System.out.println("MiniSora forward/backward GPU smoke test passed.");
         } finally {
             CUDAMemoryManager.free();

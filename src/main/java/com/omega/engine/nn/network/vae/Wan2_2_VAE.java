@@ -122,6 +122,10 @@ public class Wan2_2_VAE extends Network {
         return new Wan2_2_VAE(frames, height, width, false, true);
     }
 
+    /** Official Wan2.2 channel statistics, copied so callers cannot change the VAE. */
+    public static float[] latentMeanValues() { return LATENT_MEAN.clone(); }
+    public static float[] latentStdValues() { return LATENT_STD.clone(); }
+
     public Map<String, Tensor> stateDict() {
         return state;
     }

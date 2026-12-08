@@ -87,9 +87,14 @@ public class ModelUtils {
         try (RandomAccessFile file = new RandomAccessFile(inputPath, "r")) {
             System.out.println("start load model...");
             model.loadModel(file);
+            if (file.getFilePointer() != file.length()) {
+                throw new IOException("MiniSora checkpoint parameter size mismatch: "
+                        + file.getFilePointer() + "/" + file.length());
+            }
             System.out.println("model load success...");
         } catch (Exception e) {
-            e.printStackTrace();
+            throw new IllegalStateException(
+                    "Failed to load MiniSora checkpoint: " + inputPath, e);
         }
     }
 	

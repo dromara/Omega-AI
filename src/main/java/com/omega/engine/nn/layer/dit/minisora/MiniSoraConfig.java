@@ -80,6 +80,12 @@ public final class MiniSoraConfig {
                 1024, textTokens, 4.0f, 10000.0f);
     }
 
+    /** MiniDance data layout: 33 frames at 12fps -> [48,9,16,16], 576 video tokens. */
+    public static MiniSoraConfig wanBase33(int textTokens) {
+        return new MiniSoraConfig(48, 16, 16, 9, 2, 768, 2, 12, 12,
+                1024, textTokens, 4.0f, 10000.0f);
+    }
+
     private static MiniSoraConfig standard(int dim, int depth, int heads, int textTokens) {
         return new MiniSoraConfig(48, 16, 16, 9, 2, dim, 2, depth, heads,
                 1024, textTokens, 4.0f, 10000.0f);

@@ -376,8 +376,10 @@ public class MiniSoraSelfAttention extends Layer {
 
     public void loadModel(RandomAccessFile stream) throws IOException {
         if (qkNormEnabled) {
-        	qNorm.loadModel(stream, 1, 1, headDim, BNType.fully_bn);
-        	kNorm.loadModel(stream, 1, 1, headDim, BNType.fully_bn);
+            // Gamma is shared across heads and tokens: only headDim values
+            // are saved, matching the RMSLayer constructor and training.
+            qNorm.loadModel(stream, 1, 1, headDim, BNType.fully_bn);
+            kNorm.loadModel(stream, 1, 1, headDim, BNType.fully_bn);
         }
         qLinerLayer.loadModel(stream); kLinerLayer.loadModel(stream);
         vLinerLayer.loadModel(stream); oLinerLayer.loadModel(stream);

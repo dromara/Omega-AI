@@ -263,7 +263,7 @@ public class MiniSoraTest {
         float ltxVaeScalingFactor = 1.0f;
         float timestepShift = 3.0f;
         float captionDropProbability = 0.1f;
-        int checkpointEveryEpochs = Integer.getInteger("omega.minisora.checkpointEveryEpochs", 10);
+        int checkpointEveryEpochs = Integer.getInteger("omega.minisora.checkpointEveryEpochs", 1);
         MBSGDOptimizer optimizer = new MBSGDOptimizer(
                 dit, 100, 0.00001f, batchSize,
                 LearnRateUpdate.NONE, false);
@@ -286,8 +286,10 @@ public class MiniSoraTest {
     public static void mini_sora_test() throws Exception {
         String datasetPath =
                 "D:\\models\\minisora\\";
-        String modelPath = datasetPath + "minisora_b_20.model";
-        String outputPath = datasetPath + "samples";
+        String modelPath = System.getProperty("omega.minisora.inferenceModel",
+                datasetPath + "minisora_b_80.model");
+        String outputPath = System.getProperty("omega.minisora.inferenceOutput",
+                datasetPath + "samples");
         String meanStdPath = datasetPath + "minisora_mean_std.bin";
         String tokenizerPath = "D:\\models\\t5_L\\spiece.model";
         String t5ModelPath = "D:\\models\\t5_L\\t5_encoder.model";
@@ -304,8 +306,6 @@ public class MiniSoraTest {
                     + outputPath);
         }
 
-        long seed = 123;
-        
         int batchSize = 1;
         int maxContext = 128;
         int textDim = 1024;
@@ -314,7 +314,7 @@ public class MiniSoraTest {
         int width = 256;
         int sampleSteps = 30;
         int outputFps = 24;
-        float cfgScale = 3.0f;
+        float cfgScale = 5.0f;
         float timestepShift = 3.0f;
         float latentScalingFactor = 1.0f;
 
@@ -390,12 +390,14 @@ public class MiniSoraTest {
                 + ", output=" + decodedFrames + "x" + decodedHeight
                 + "x" + decodedWidth + ", fps=" + outputFps);
 
-        // Keep T5's valid EOS mask, but match training caption dropout:
-        // every MiniSora text token is replaced by the learned mask token.
+        // Legacy pretraining uses all learned mask tokens for CFG. The SFT
+        // entry instead drops captions before T5, retaining empty-prompt EOS.
         loadT5Prompt(tokenizer, "", maxContext, nullLabel,
                 nullT5Mask, nullAttentionMask);
-        java.util.Arrays.fill(nullAttentionMask.data, 0.0f);
-        nullAttentionMask.hostToDevice();
+        if (!Boolean.getBoolean("omega.minisora.emptyPromptCfg")) {
+            java.util.Arrays.fill(nullAttentionMask.data, 0.0f);
+            nullAttentionMask.hostToDevice();
+        }
         Tensor nullOutput = t5.forward(nullLabel, nullT5Mask);
         Tensor nullContext = Tensor.createGPUTensor(
                 null, nullOutput.shape(), true);
@@ -415,7 +417,7 @@ public class MiniSoraTest {
                     context, contextOutput.shape(), true);
             contextOutput.copyGPU(context);
 
-            GPUOP.getInstance().cudaRandn(latent, seed + promptIndex);
+            GPUOP.getInstance().cudaRandn(latent);
             sampleMiniSoraEulerCfg(dit, latent, time, context,
                     attentionMask, nullContext, nullAttentionMask,
                     sampleSteps, cfgScale, timestepShift);
