@@ -314,8 +314,9 @@ public class MiniSoraCrossAttention extends Layer {
         Tensor queryDelta = dq;
         Tensor keyDelta = dk;
         if (qkNormEnabled) {
-            qNorm.back(dq, q);
-            kNorm.back(dk, k);
+            // Reuse normalized Q/K after attention backward. The subsequent permutation needs distinct buffers.
+            qNorm.back(dq, qNorm.getOutput());
+            kNorm.back(dk, kNorm.getOutput());
             queryDelta = qNorm.diff;
             keyDelta = kNorm.diff;
         }

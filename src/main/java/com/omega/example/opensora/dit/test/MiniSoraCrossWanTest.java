@@ -11,6 +11,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.omega.common.utils.ImageUtils;
 import com.omega.engine.gpu.CUDAMemoryManager;
 import com.omega.engine.gpu.GPUOP;
@@ -50,13 +51,17 @@ public final class MiniSoraCrossWanTest {
 	}
 
     public static void mini_sora_cross_wan_test() throws Exception {
-		String datasetPath = "D:\\models\\minisora_cross_wan\\";
-		String modelPath = System.getProperty(P + "model", datasetPath + "ema.model");
-		String outputPath = System.getProperty(P + "samples", datasetPath + "samples");
+        String directory = "D:\\models\\minisora_wan\\crossattn\\";
+        mini_sora_cross_wan_test(directory + "ema.model", directory + "samples");
+    }
+
+    static void mini_sora_cross_wan_test(String defaultModelPath, String defaultOutputPath) throws Exception {
+		String modelPath = System.getProperty(P + "model", defaultModelPath);
+		String outputPath = System.getProperty(P + "samples", defaultOutputPath);
 		String tokenizerPath = System.getProperty(P + "tokenizer", "D:\\models\\t5_L\\spiece.model");
 		String t5ModelPath = System.getProperty(P + "t5", "D:\\models\\t5_L\\t5_encoder.model");
-		String vaeManifestPath = System.getProperty(P + "vaeManifest", "D:\\models\\wan2.2\\wan22_vae.json");
-		String vaeModelPath = System.getProperty(P + "vaeWeights", "D:\\models\\wan2.2\\wan22_vae.bin");
+		String vaeManifestPath = System.getProperty(P + "vaeManifest", "D:\\models\\wan2.2_vae\\wan22_vae.json");
+		String vaeModelPath = System.getProperty(P + "vaeWeights", "D:\\models\\wan2.2_vae\\wan22_vae.bin");
 
 		int batchSize = 1;
 		int maxContext = 128;
@@ -74,15 +79,25 @@ public final class MiniSoraCrossWanTest {
 			throw new IllegalArgumentException("Invalid sampling steps, CFG or timestep shift.");
 
 		Path checkpoint = required("model", modelPath);
-		required("tokenizer", tokenizerPath);
-		required("t5", t5ModelPath);
+		Path tokenizerFile = required("tokenizer", tokenizerPath);
+		Path t5File = required("t5", t5ModelPath);
 		required("vaeManifest", vaeManifestPath);
 		required("vaeWeights", vaeModelPath);
 		// A standalone .model is enough for local inference. Validate the paired
 		// training configuration/hash when its state.json is supplied alongside it.
-		validateInferenceCheckpoint(checkpoint, maxContext);
+		JsonObject recipe = validateInferenceCheckpoint(checkpoint, maxContext);
+		if (recipe != null) verifyTextAssets(recipe, tokenizerFile, t5File);
 		Path outputDirectory = Paths.get(outputPath);
 		Files.createDirectories(outputDirectory);
+		String[] prompts = MiniSoraTest.buildMiniSoraPrompts();
+		String custom = System.getProperty(P + "prompt");
+		if (custom != null)
+			prompts = new String[] { custom };
+		for (int index = 0; index < prompts.length; index++) {
+			Path output = outputDirectory.resolve(sampleFileName(index));
+			if (Files.exists(output))
+				throw new IOException("Preview already exists: " + output + "; configure -D" + P + "samples");
+		}
 
 		SentencePieceTokenizer tokenizer = new SentencePieceTokenizer(tokenizerPath);
 		T5Encoder t5 = new T5Encoder(LossType.MSE, UpdaterType.adamw, 32128, 24, 16, maxContext, textDim, 2816, false);
@@ -124,10 +139,6 @@ public final class MiniSoraCrossWanTest {
 		nullOutput.copyGPU(nullContext);
 		Tensor context = nullOutput.createLike();
 
-		String[] prompts = MiniSoraTest.buildMiniSoraPrompts();
-		String custom = System.getProperty(P + "prompt");
-		if (custom != null)
-			prompts = new String[] { custom };
 		System.out.println("Wan decode: latent=" + config.inChannels + "x" + config.maxFrames + "x"
 				+ config.latentHeight + "x" + config.latentWidth + ", output=" + numFrames + "x" + height + "x" + width
 				+ ", fps=" + outputFps + ", steps=" + sampleSteps + ", cfg=" + cfgScale + ", shift=" + timestepShift);
@@ -146,7 +157,7 @@ public final class MiniSoraCrossWanTest {
 			// Wan.decode accepts normalized latents and applies its official
 			// 48-channel mean/std internally. No external latend_un_norm here.
 			Tensor result = vae.decode(latent);
-			String fileName = String.format("minisora_cross_wan33_%02d.mp4", promptIndex + 1);
+			String fileName = sampleFileName(promptIndex);
 			writeVideo(vae, result, video, outputDirectory.resolve(fileName));
 			System.out
 					.println("sample [" + (promptIndex + 1) + "/" + prompts.length + "] " + fileName + " <- " + prompt);
@@ -155,28 +166,44 @@ public final class MiniSoraCrossWanTest {
 				MiniSoraWanData.JSON.toJson(prompts).getBytes(StandardCharsets.UTF_8));
 	}
 
-    private static void validateInferenceCheckpoint(Path checkpoint, int maxContext) throws Exception {
+    private static String sampleFileName(int index) {
+        return String.format("minisora_cross_wan33_%02d.mp4", index + 1);
+    }
+
+    private static JsonObject validateInferenceCheckpoint(Path checkpoint, int maxContext) throws Exception {
+		String name = checkpoint.getFileName().toString();
 		Path state = checkpoint.resolveSibling("state.json");
-		if (!Files.exists(state))
-			return;
+		if ((!name.equals("ema.model") && !name.equals("online.model")) || !Files.exists(state))
+			return null;
 		if (!Files.isRegularFile(state))
 			throw new IOException("Not a checkpoint state file: " + state);
 		MiniSoraCrossEmaCheckpoint.State saved = new Gson().fromJson(
 				new String(Files.readAllBytes(state), StandardCharsets.UTF_8), MiniSoraCrossEmaCheckpoint.State.class);
 		if (saved == null || saved.version != 1 || saved.recipe == null || saved.modelBytes <= 0)
 			throw new IOException("Invalid paired checkpoint state: " + state);
-		com.google.gson.JsonObject recipe = new Gson().fromJson(saved.recipe, com.google.gson.JsonObject.class);
+		JsonObject recipe = new Gson().fromJson(saved.recipe, JsonObject.class);
 		if (recipe == null || !recipe.has("format") || !recipe.has("model")
 				|| !MiniSoraCrossWanPretrainTest.FORMAT.equals(recipe.get("format").getAsString())
 				|| !new Gson().toJsonTree(MiniSoraConfig.wanBase33(maxContext)).equals(recipe.get("model")))
 			throw new IOException("Checkpoint is not from the Wan33 trainer.");
-		String name = checkpoint.getFileName().toString();
-		String expectedHash = "ema.model".equals(name) ? saved.emaSha256
-				: "online.model".equals(name) ? saved.onlineSha256 : null;
+		String expectedHash = "ema.model".equals(name) ? saved.emaSha256 : saved.onlineSha256;
 		if (expectedHash == null || Files.size(checkpoint) != saved.modelBytes
 				|| !expectedHash.equals(MiniSoraCrossEmaCheckpoint.sha256(checkpoint)))
 			throw new IOException("Checkpoint size/hash mismatch: " + checkpoint);
+		return recipe;
 	}
+
+    static void verifyTextAssets(JsonObject recipe, Path tokenizer, Path t5) throws Exception {
+        verifyTextAsset(recipe, "tokenizer_sha256", tokenizer);
+        verifyTextAsset(recipe, "t5_sha256", t5);
+    }
+
+    private static void verifyTextAsset(JsonObject recipe, String key, Path asset) throws Exception {
+        if (!recipe.has(key) || !recipe.get(key).isJsonPrimitive()
+                || !recipe.get(key).getAsString().equals(MiniSoraCrossEmaCheckpoint.sha256(asset))) {
+            throw new IOException("Text asset hash does not match the checkpoint: " + asset);
+        }
+    }
 
     public static void sampleEulerCfg(MiniSoraCross model, Tensor latent, Tensor time, Tensor context, Tensor mask,
 			Tensor nullContext, Tensor nullMask, int steps, float cfg) {

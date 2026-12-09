@@ -1,17 +1,23 @@
 package com.omega.engine.updater;
 
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.util.Map;
 
 import com.omega.engine.nn.layer.Layer;
 import com.omega.engine.nn.layer.normalization.NormalizationLayer;
 import com.omega.engine.nn.network.Network;
 import com.omega.engine.nn.network.Transformer;
+import com.omega.engine.nn.network.utils.ModelUtils;
 import com.omega.engine.tensor.Tensor;
 import com.omega.engine.updater.gpu.AdamWKernel;
 import com.omega.example.common.ModeLoaderlUtils;
 import com.omega.example.transformer.utils.LagJsonReader;
 
+import jcuda.Pointer;
+import jcuda.Sizeof;
 import jcuda.driver.CUstream;
+import jcuda.runtime.cudaMemcpyKind;
 import jcuda.runtime.JCuda;
 import jcuda.runtime.cudaStream_t;
 
@@ -22,22 +28,22 @@ import jcuda.runtime.cudaStream_t;
  */
 public class AdamW extends Updater {
     /** Checkpoint IO is opt-in; existing update paths are unchanged. */
-    public void saveState(java.io.RandomAccessFile out) throws java.io.IOException {
-        if (kernel == null) throw new java.io.IOException("AdamW has not performed an update.");
+    public void saveState(RandomAccessFile out) throws IOException {
+        if (kernel == null) throw new IOException("AdamW has not performed an update.");
         writeMoment(out, kernel.mw);
         writeMoment(out, kernel.vw);
         writeMoment(out, kernel.mb);
         writeMoment(out, kernel.vb);
     }
 
-    public void loadState(Layer layer, java.io.RandomAccessFile in) throws java.io.IOException {
+    public void loadState(Layer layer, RandomAccessFile in) throws IOException {
         if (kernel == null) {
             Tensor w = layer.weight, b = layer.bias;
             if (layer instanceof NormalizationLayer) {
                 w = ((NormalizationLayer) layer).gamma;
                 b = ((NormalizationLayer) layer).beta;
             }
-            if (w == null) throw new java.io.IOException("Uninitialized AdamW parameter.");
+            if (w == null) throw new IOException("Uninitialized AdamW parameter.");
             kernel = b == null
                     ? new AdamWKernel(w.dataLength, weight_decay, net.cudaManager)
                     : new AdamWKernel(w.dataLength, b.dataLength, weight_decay, net.cudaManager);
@@ -52,18 +58,48 @@ public class AdamW extends Updater {
         readMoment(in, kernel.vb);
     }
 
-    private static void writeMoment(java.io.RandomAccessFile out, Tensor tensor) throws java.io.IOException {
+    private static final int MOMENT_CHUNK_FLOATS = 64 * 1024;
+
+    private static void writeMoment(RandomAccessFile out, Tensor tensor) throws IOException {
         out.writeInt(tensor == null ? -1 : tensor.dataLength);
-        if (tensor != null) com.omega.engine.nn.network.utils.ModelUtils.saveParams(out, tensor);
+        if (tensor != null) {
+            transferMoment(out, tensor, false);
+        }
     }
 
-    private static void readMoment(java.io.RandomAccessFile in, Tensor tensor) throws java.io.IOException {
+    private static void readMoment(RandomAccessFile in, Tensor tensor) throws IOException {
         int length = in.readInt();
         if (length != (tensor == null ? -1 : tensor.dataLength))
-            throw new java.io.IOException("AdamW moment shape mismatch.");
+            throw new IOException("AdamW moment shape mismatch.");
         if (tensor != null) {
-            if (tensor.data == null) tensor.data = new float[tensor.dataLength];
-            com.omega.engine.nn.network.utils.ModelUtils.loadParams(in, tensor);
+            transferMoment(in, tensor, true);
+        }
+    }
+
+    // Keep optimizer state on the device and transfer bounded chunks in the existing little-endian format.
+    private static void transferMoment(RandomAccessFile file, Tensor tensor, boolean restore) throws IOException {
+        float[] chunk = new float[Math.min(MOMENT_CHUNK_FLOATS, tensor.dataLength)];
+        for (int offset = 0; offset < tensor.dataLength; offset += chunk.length) {
+            int count = Math.min(chunk.length, tensor.dataLength - offset);
+            if (count != chunk.length) {
+                chunk = new float[count];
+            }
+            Pointer device = tensor.getGpuData().withByteOffset((long) offset * Sizeof.FLOAT);
+            Pointer host = Pointer.to(chunk);
+            long bytes = (long) count * Sizeof.FLOAT;
+            int status;
+            if (restore) {
+                ModelUtils.readFloatArray(file, chunk);
+                status = JCuda.cudaMemcpy(device, host, bytes, cudaMemcpyKind.cudaMemcpyHostToDevice);
+            } else {
+                status = JCuda.cudaMemcpy(host, device, bytes, cudaMemcpyKind.cudaMemcpyDeviceToHost);
+            }
+            if (status != 0) {
+                throw new IOException("Could not transfer AdamW checkpoint state: CUDA status " + status);
+            }
+            if (!restore) {
+                ModelUtils.writeFloatArray(file, chunk);
+            }
         }
     }
 

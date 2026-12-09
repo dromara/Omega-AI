@@ -10,7 +10,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
 import com.omega.common.utils.MatrixOperation;
 import com.omega.common.utils.RandomUtils;
 import com.omega.engine.gpu.CUDAMemoryManager;
@@ -75,17 +77,15 @@ public class MiniSoraCrossWanSftTest {
         requireFile(Paths.get(dataset, "RECONSTRUCTION_VERIFIED.json"));
         MiniSoraWanData.Manifest validated = MiniSoraWanData.verify(Paths.get(dataset), true);
         if (validated.videos != 11496) throw new IOException("Expected 11496 Wan SFT records.");
-        Path initialState = initial.resolveSibling("state.json");
-        requireFile(initialState);
-        MiniSoraCrossEmaCheckpoint.State pretrained = new com.google.gson.Gson().fromJson(
-                new String(Files.readAllBytes(initialState), StandardCharsets.UTF_8), MiniSoraCrossEmaCheckpoint.State.class);
-        MiniSoraCrossEmaCheckpoint.verify(initial.getParent(), pretrained.recipe);
-        com.google.gson.JsonObject pretrainRecipe = new com.google.gson.Gson().fromJson(pretrained.recipe, com.google.gson.JsonObject.class);
-        if (!pretrainRecipe.has("format")
+        MiniSoraCrossEmaCheckpoint.State pretrained = MiniSoraCrossEmaCheckpoint.verifyEmaForInitialization(initial);
+        JsonObject pretrainRecipe = new Gson().fromJson(pretrained.recipe, JsonObject.class);
+        if (pretrainRecipe == null || !pretrainRecipe.has("format")
                 || !MiniSoraCrossWanPretrainTest.FORMAT.equals(pretrainRecipe.get("format").getAsString())
-                || !new com.google.gson.Gson().toJsonTree(MiniSoraConfig.wanBase33(128)).equals(pretrainRecipe.get("model"))
-                || !MiniSoraCrossEmaCheckpoint.sha256(initial).equals(pretrained.emaSha256))
+                || !new Gson().toJsonTree(MiniSoraConfig.wanBase33(128)).equals(pretrainRecipe.get("model")))
             throw new IOException("Initial weights must be a compatible pretrained Wan EMA checkpoint.");
+        Path tokenizerPath = MiniSoraCrossWanTest.required("tokenizer", "/root/gpufree-data/models/t5/spiece.model");
+        Path t5Path = MiniSoraCrossWanTest.required("t5", "/root/gpufree-data/models/t5/t5_encoder.model");
+        MiniSoraCrossWanTest.verifyTextAssets(pretrainRecipe, tokenizerPath, t5Path);
         if (Files.exists(output)) {
             try (java.util.stream.Stream<Path> entries = Files.list(output)) {
                 if (entries.findAny().isPresent()) {
@@ -97,8 +97,7 @@ public class MiniSoraCrossWanSftTest {
         RandomUtils.setSeed(seed);
         final int contextLength = 128;
         MiniSoraConfig config = MiniSoraConfig.wanBase33(contextLength);
-        SentencePieceTokenizer tokenizer = new SentencePieceTokenizer(
-                "/root/gpufree-data/models/t5/spiece.model");
+        SentencePieceTokenizer tokenizer = new SentencePieceTokenizer(tokenizerPath.toString());
         MiniSoraSftDataset data = new MiniSoraSftDataset(dataset, tokenizer, batch,
                 config.inChannels * config.maxFrames, config.latentHeight,
                 config.latentWidth, contextLength, 0.1f, seed);
@@ -114,7 +113,9 @@ public class MiniSoraCrossWanSftTest {
         run.put("micro_batch", batch);
         run.put("gradient_accumulation", accumulation);
         run.put("latent_sha256", validated.sha256);
-        run.put("initial_sha256", MiniSoraCrossEmaCheckpoint.sha256(initial));
+        run.put("initial_sha256", pretrained.emaSha256);
+        run.put("t5_sha256", pretrainRecipe.get("t5_sha256").getAsString());
+        run.put("tokenizer_sha256", pretrainRecipe.get("tokenizer_sha256").getAsString());
         run.put("warmup", warmup);
         run.put("peak_lr", peak);
         run.put("lr_floor_ratio", 0.1);
@@ -141,7 +142,7 @@ public class MiniSoraCrossWanSftTest {
         t5.CUDNN = true;
         t5.RUN_MODEL = RunModel.EVAL;
         for (Layer layer : t5.paramLayers) layer.freeze = true;
-        ModelUtils.loadModel(t5, "/root/gpufree-data/models/t5/t5_encoder.model");
+        ModelUtils.loadModel(t5, t5Path.toString());
         MiniSoraCross model = new MiniSoraCross(LossType.MSE, UpdaterType.adamw, config);
         model.CUDNN = true;
         model.CUDNN_SDPA = true;
@@ -283,9 +284,8 @@ public class MiniSoraCrossWanSftTest {
 
     /** Uses the same Wan decoder and empty-EOS CFG as Wan pretraining. */
     public static void mini_sora_cross_wan_sft_test() throws Exception {
-        if (System.getProperty(MiniSoraCrossWanTest.P + "model") == null)
-            System.setProperty(MiniSoraCrossWanTest.P + "model", "D:\\models\\minisora_cross_wan\\minisora_sft_ema.model");
-        MiniSoraCrossWanTest.mini_sora_cross_wan_test();
+        String directory = "D:\\models\\minisora_cross_wan\\";
+        MiniSoraCrossWanTest.mini_sora_cross_wan_test(directory + "minisora_sft_ema.model", directory + "samples");
     }
 
     public static void main(String[] args) throws Exception {

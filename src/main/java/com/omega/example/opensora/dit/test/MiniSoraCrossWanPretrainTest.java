@@ -16,6 +16,8 @@ import com.omega.engine.gpu.GPUOP;
 import com.omega.engine.loss.LossType;
 import com.omega.engine.nn.layer.Layer;
 import com.omega.engine.nn.layer.dit.minisora.MiniSoraConfig;
+import com.omega.engine.nn.layer.gpu.CudnnCrossFlashAttentionKernel;
+import com.omega.engine.nn.layer.gpu.CudnnFlashAttentionKernel;
 import com.omega.engine.nn.network.RunModel;
 import com.omega.engine.nn.network.T5Encoder;
 import com.omega.engine.nn.network.video.MiniSoraCross;
@@ -89,7 +91,13 @@ public final class MiniSoraCrossWanPretrainTest {
         if (Files.size(latentFile) != recordBytes * data.number)
             throw new IllegalArgumentException("Latent file contains a truncated/trailing record.");
         Map<String, Object> run = new LinkedHashMap<String, Object>();
+        boolean flash = Boolean.parseBoolean(System.getProperty(P + "flash", "true"));
+        String videoAttention = flash && CudnnFlashAttentionKernel.isLoaded() ? "cudnn_sdpa" : "cublas";
+        String textCrossAttention = flash && CudnnCrossFlashAttentionKernel.isLoaded() ? "cudnn_sdpa" : "cublas";
         run.put("format", FORMAT);
+        run.put("gradient_revision", "out_of_place_qk_permute_v1");
+        run.put("video_attention", videoAttention);
+        run.put("text_cross_attention", textCrossAttention);
         run.put("architecture", "video_self_3d -> text_cross -> ffn; text_refiner_once; external_learned_padding");
         run.put("model", config); run.put("batch", effectiveBatch); run.put("micro_batch", batch); run.put("gradient_accumulation", accumulation); run.put("total_steps", total);
         run.put("warmup", warmup); run.put("peak_lr", peak); run.put("lr_floor_ratio", .1);
@@ -120,7 +128,8 @@ public final class MiniSoraCrossWanPretrainTest {
         if (restore == null) MiniSoraCrossEmaCheckpoint.writeSync(output.resolve("run_config.json"), recipe);
         System.out.println("MiniSoraCross WAN33 EMA PRETRAIN samples=" + data.number + " batch=" + effectiveBatch + " micro_batch=" + batch + " accumulation=" + accumulation
                 + " steps=" + total + " warmup=" + warmup + " peak_lr=" + peak
-                + " from_scratch=" + (restore == null) + " stop_after=" + stopAfter);
+                + " from_scratch=" + (restore == null) + " stop_after=" + stopAfter
+                + " video_attention=" + videoAttention + " text_cross_attention=" + textCrossAttention);
 
         RandomUtils.setSeed(seed);
         T5Encoder t5 = new T5Encoder(LossType.MSE, UpdaterType.adamw, 32128, 24, 16, 128, 1024, 2816, false);
@@ -128,7 +137,7 @@ public final class MiniSoraCrossWanPretrainTest {
         for (Layer layer : t5.paramLayers) layer.freeze = true;
         ModelUtils.loadModel(t5, t5Path.toString());
         MiniSoraCross model = new MiniSoraCross(LossType.MSE, UpdaterType.adamw, config);
-        model.CUDNN = true; model.CUDNN_SDPA = Boolean.parseBoolean(System.getProperty(P + "flash", "true")); model.RUN_MODEL = RunModel.TRAIN;
+        model.CUDNN = true; model.CUDNN_SDPA = flash; model.RUN_MODEL = RunModel.TRAIN;
         configureAdam(model);
         if (restore != null) {
             MiniSoraCrossEmaCheckpoint.loadWeights(model, restorePath.resolve("online.model"));

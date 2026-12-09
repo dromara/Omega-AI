@@ -78,6 +78,20 @@ public final class MiniSoraCrossEmaCheckpoint {
         return state;
     }
 
+    /** SFT initializes from EMA weights with fresh optimizer state. */
+    public static State verifyEmaForInitialization(Path file) throws Exception {
+        Path stateFile = file.resolveSibling("state.json");
+        State state = JSON.fromJson(new String(Files.readAllBytes(stateFile),
+                StandardCharsets.UTF_8), State.class);
+        if (state == null || state.version != 1 || state.step <= 0 || state.step != state.emaUpdates
+                || state.recipe == null || state.modelBytes <= MiniSoraCross.CHECKPOINT_HEADER_BYTES
+                || state.emaSha256 == null) {
+            throw new IOException("Invalid pretrained EMA checkpoint state: " + stateFile);
+        }
+        verifyFile(file, state.modelBytes, state.emaSha256);
+        return state;
+    }
+
     private static void verifyFile(Path file, long length, String sha) throws Exception {
         if ((length >= 0 && Files.size(file) != length) || !sha256(file).equals(sha))
             throw new IOException("Checkpoint size/hash mismatch: " + file);

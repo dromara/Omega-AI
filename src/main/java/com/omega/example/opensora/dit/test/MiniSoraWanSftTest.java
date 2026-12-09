@@ -288,9 +288,9 @@ public class MiniSoraWanSftTest {
     public static void main(String[] args) throws Exception {
         JCuda.setExceptionsEnabled(true);
         JCudaDriver.setExceptionsEnabled(true);
+       
         try {
-            if (args.length == 1 && "sample".equals(args[0])) mini_sora_wan_sft_test();
-            else mini_sora_wan_sft();
+        	 mini_sora_wan_sft_test();
         }
         finally { CUDAMemoryManager.freeAll(); }
     }

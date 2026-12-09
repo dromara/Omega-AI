@@ -660,13 +660,16 @@ public class ModelUtils {
     }
 	
 	public static void loadModel(T5Encoder model, String inputPath) {
-        try (RandomAccessFile File = new RandomAccessFile(inputPath, "r")) {
+        try (RandomAccessFile file = new RandomAccessFile(inputPath, "r")) {
             System.out.println("start load model...");
-            model.loadModel(File);
+            model.loadModel(file);
+            long unusedBytes = file.length() - file.getFilePointer();
+            if (unusedBytes > 0) {
+                System.err.println("T5 checkpoint has " + unusedBytes + " unused trailing bytes: " + inputPath);
+            }
             System.out.println("model load success...");
-        } catch (Exception e) {
-            // TODO: handle exception
-            e.printStackTrace();
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to load T5 checkpoint: " + inputPath, e);
         }
     }
 	
