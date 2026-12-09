@@ -211,8 +211,8 @@ public final class MiniSoraWanTest {
 		String outputPath = System.getProperty(P + "samples", datasetPath + "samples");
 		String tokenizerPath = System.getProperty(P + "tokenizer", "D:\\models\\t5_L\\spiece.model");
 		String t5ModelPath = System.getProperty(P + "t5", "D:\\models\\t5_L\\t5_encoder.model");
-		String vaeManifestPath = System.getProperty(P + "vaeManifest", "D:\\models\\wan2.2\\wan22_vae.json");
-		String vaeModelPath = System.getProperty(P + "vaeWeights", "D:\\models\\wan2.2\\wan22_vae.bin");
+		String vaeManifestPath = System.getProperty(P + "vaeManifest", "D:\\models\\wan2.2_vae\\wan22_vae.json");
+		String vaeModelPath = System.getProperty(P + "vaeWeights", "D:\\models\\wan2.2_vae\\wan22_vae.bin");
 
 		int batchSize = 1;
 		int maxContext = 128;
